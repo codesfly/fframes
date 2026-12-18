@@ -4,7 +4,9 @@
 //! rasterizes the opaque triangles into a visibility buffer: the nearest triangle of each
 //! sample. Then it shades each visible triangle once per pixel, at the centroid of the
 //! samples that the triangle covers. Last, the blended triangles and particles blend into
-//! the samples from back to front, with a depth test against the opaque samples.
+//! the samples in draw order, testing depth against opaque and depth-writing surfaces.
+
+use std::borrow::Cow;
 
 use glam::{Mat4, Vec2, Vec3, Vec4};
 use rayon::prelude::*;
@@ -59,7 +61,7 @@ pub(crate) struct Frame<'a> {
     pub streams: &'a Streams,
     pub draws: &'a [Draw<'a>],
     pub opaque: &'a [ScreenTri],
-    /// The blended triangles and particles, from back to front.
+    /// The blended triangles and particles in draw order.
     pub blended: &'a [Blended<'a>],
     pub shade: &'a ShadeContext<'a>,
     /// Clip space to world space, for the rays of the environment background.
@@ -217,11 +219,15 @@ fn render_tile(
         }
     }
 
-    // Blended triangles and particles, from back to front, blended into each sample.
+    // As on the GPU, blended depth writes affect later draws but not the opaque
+    // depth key used by depth of field. Copy the tile only on the first write.
+    let mut test_depth = Cow::Borrowed(depth.as_slice());
     for &bi in blended {
         match frame.blended[bi as usize] {
             Blended::Tri(t) => {
-                let additive = frame.draws[t.draw as usize].material.blending == Blending::Additive;
+                let material = frame.draws[t.draw as usize].material;
+                let additive = material.blending == Blending::Additive;
+                let write_depth = material.depth_write && !additive;
                 let r = t.bounds.intersect(tile);
                 for y in r.y0..r.y1 {
                     for x in r.x0..r.x1 {
@@ -234,7 +240,11 @@ fn render_tile(
                         let mut mask = 0u8;
                         for (s, o) in samples.iter().enumerate() {
                             let q = center + *o;
-                            if inside(t.bary(q.x, q.y)) && t.key(q.x, q.y) > depth[base + s] {
+                            let z = t.key(q.x, q.y);
+                            if inside(t.bary(q.x, q.y)) && z > test_depth[base + s] {
+                                if write_depth {
+                                    test_depth.to_mut()[base + s] = z;
+                                }
                                 centroid += *o;
                                 mask |= 1 << s;
                             }
@@ -267,7 +277,7 @@ fn render_tile(
                         let src =
                             (s.color * a).extend(if s.additive { 0.0 } else { a * s.opacity });
                         for k in 0..ns {
-                            if s.z > depth[base + k] {
+                            if s.z > test_depth[base + k] {
                                 colors[base + k] = blend(colors[base + k], src, s.additive);
                             }
                         }

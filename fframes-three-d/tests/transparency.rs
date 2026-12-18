@@ -113,3 +113,32 @@ fn blended_shadows_require_both_material_and_mesh_opt_in() {
         assert_eq!(shadow(&scene), 0);
     }
 }
+
+#[test]
+fn blended_depth_write_occludes_later_meshes_behind_it() {
+    let camera = Camera::orthographic(4.0).at(0.0, 0.0, 5.0);
+    let mut scene = Scene::new();
+    let near = scene.add(
+        Node::mesh(
+            Geometry::plane(3.0, 3.0),
+            Material::unlit(0x0000ff).opacity(0.5),
+        )
+        .at(0.0, 0.0, 1.0),
+    );
+    scene.add(Node::mesh(
+        Geometry::plane(3.0, 3.0),
+        Material::unlit(0xff0000).opacity(0.5).render_order(1),
+    ));
+    for renderer in renderers() {
+        let mut scene = scene.clone();
+        let pixel = |s: &Scene| renderer.render_pixels(s, &camera).get(90, 64);
+        assert!(pixel(&scene)[0] > 100);
+        scene[near].material_mut().unwrap().depth_write = true;
+        let [red, _, blue, alpha] = pixel(&scene);
+        assert!(
+            red == 0 && blue > 250 && alpha.abs_diff(128) <= 1,
+            "gpu={} rgba={red},0,{blue},{alpha}",
+            renderer.uses_gpu()
+        );
+    }
+}
