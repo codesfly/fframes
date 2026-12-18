@@ -1557,9 +1557,7 @@ impl Gpu {
                         first_instance,
                         instance_count,
                         batched: false,
-                        cast_shadow: mesh.cast_shadow
-                            && !material.is_blended()
-                            && material.shading != Shading::ShadowCatcher,
+                        cast_shadow: mesh.cast_shadow && material.casts_shadow(),
                         mirrored: mesh.skin.is_none() && world.determinant() < 0.0,
                         depth: -view.transform_point3(bounds.center()).z,
                         bounds,

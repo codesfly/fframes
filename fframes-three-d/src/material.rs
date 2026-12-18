@@ -117,6 +117,9 @@ pub struct Material {
     /// Blended meshes with a higher order draw later. Equal orders use back-to-front
     /// depth sorting. The default is 0. Opaque meshes always draw first.
     pub render_order: i32,
+    /// Allow a blended mesh to cast a solid shadow. Default `false`. The mesh must
+    /// also have [`Mesh::cast_shadow`](crate::Mesh::cast_shadow) enabled.
+    pub blended_shadow: bool,
     /// Blended surfaces write depth only when this is set. Default `false`.
     pub depth_write: bool,
     /// The base color texture, three.js `map`. It multiplies `color`.
@@ -157,6 +160,7 @@ impl Default for Material {
             blending: Blending::Normal,
             transparent: false,
             render_order: 0,
+            blended_shadow: false,
             depth_write: false,
             map: None,
             emissive_map: None,
@@ -299,6 +303,14 @@ impl Material {
         self
     }
 
+    /// Keeps the solid silhouette in the shadow map while fading a mesh.
+    /// Set [`Mesh::cast_shadow`](crate::Mesh::cast_shadow) per frame to stop casting
+    /// at a chosen opacity. This does not attenuate the shadow by the surface alpha.
+    pub fn blended_shadow(mut self) -> Self {
+        self.blended_shadow = true;
+        self
+    }
+
     /// Draws both sides of each triangle.
     pub fn double_sided(self) -> Self {
         self.side(Side::Double)
@@ -350,6 +362,11 @@ impl Material {
     pub fn no_fog(mut self) -> Self {
         self.fog = false;
         self
+    }
+
+    /// Whether meshes with this material can contribute to the shadow map.
+    pub(crate) fn casts_shadow(&self) -> bool {
+        self.shading != Shading::ShadowCatcher && (self.blended_shadow || !self.is_blended())
     }
 
     /// Whether the renderer draws the surface in the blended pass.

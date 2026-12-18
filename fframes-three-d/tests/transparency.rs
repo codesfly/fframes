@@ -76,3 +76,40 @@ fn blended_meshes_sort_by_order_then_depth_behind_opaque_geometry() {
         assert_eq!(ordered.get(64, 64), [0, 255, 0, 255]);
     }
 }
+
+#[test]
+fn blended_shadows_require_both_material_and_mesh_opt_in() {
+    let camera = Camera::orthographic(4.0).at(0.0, 0.0, 5.0);
+    let mut scene = Scene::new();
+    scene.add(Node::light(
+        Light::directional(Rgb::WHITE, 1.0, vec3(1.0, 0.0, 1.0)).with_shadow(Shadow {
+            map_size: 256,
+            // Include the receiver as well as the caster in the light's depth range.
+            bounds: Some(Aabb {
+                min: Vec3::splat(-2.0),
+                max: Vec3::splat(2.0),
+            }),
+            ..Default::default()
+        }),
+    ));
+    scene.add(
+        Node::mesh(Geometry::plane(4.0, 4.0), Material::shadow_catcher(1.0)).shadows(false, true),
+    );
+    // The light projects the cube onto the center of the receiver. The camera sees it on the right.
+    let id = scene.add(
+        Node::mesh(
+            Geometry::cuboid(0.6, 0.6, 0.6),
+            Material::unlit(Rgb::WHITE).opacity(0.6),
+        )
+        .at(1.0, 0.0, 1.0),
+    );
+    for renderer in renderers() {
+        let mut scene = scene.clone();
+        let shadow = |s: &Scene| renderer.render_pixels(s, &camera).get(64, 64)[3];
+        assert_eq!(shadow(&scene), 0);
+        scene[id].material_mut().unwrap().blended_shadow = true;
+        assert!(shadow(&scene) > 240);
+        scene[id].mesh_mut().unwrap().cast_shadow = false;
+        assert_eq!(shadow(&scene), 0);
+    }
+}
