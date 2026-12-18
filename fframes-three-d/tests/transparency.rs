@@ -41,3 +41,38 @@ fn fresnel_tints_the_rim_and_multiplies_existing_opacity() {
         assert!(faded.get(112, 64)[3].abs_diff(89) <= 2);
     }
 }
+
+#[test]
+fn blended_meshes_sort_by_order_then_depth_behind_opaque_geometry() {
+    let camera = Camera::orthographic(4.0).at(0.0, 0.0, 5.0);
+    let mut scene = Scene::new();
+    scene.add(
+        Node::mesh(
+            Geometry::plane(3.0, 3.0),
+            Material::unlit(0x0000ff).opacity(0.5).render_order(-1),
+        )
+        .at(0.0, 0.0, 1.0),
+    );
+    let far = scene.add(Node::mesh(
+        Geometry::plane(3.0, 3.0),
+        Material::unlit(0xff0000).opacity(0.5).render_order(-1),
+    ));
+    scene.add(
+        Node::mesh(
+            Geometry::plane(0.5, 0.5),
+            Material::unlit(0x00ff00).render_order(10),
+        )
+        .at(0.0, 0.0, 2.0),
+    );
+    for renderer in renderers() {
+        let mut scene = scene.clone();
+        let normal = renderer.render_pixels(&scene, &camera);
+        let [r, _, b, _] = normal.get(90, 64);
+        assert!(b > r);
+        scene[far].material_mut().unwrap().render_order = 1;
+        let ordered = renderer.render_pixels(&scene, &camera);
+        let [r, _, b, _] = ordered.get(90, 64);
+        assert!(r > b);
+        assert_eq!(ordered.get(64, 64), [0, 255, 0, 255]);
+    }
+}

@@ -114,6 +114,9 @@ pub struct Material {
     pub blending: Blending,
     /// Blending also at opacity 1. Default `false`.
     pub transparent: bool,
+    /// Blended meshes with a higher order draw later. Equal orders use back-to-front
+    /// depth sorting. The default is 0. Opaque meshes always draw first.
+    pub render_order: i32,
     /// Blended surfaces write depth only when this is set. Default `false`.
     pub depth_write: bool,
     /// The base color texture, three.js `map`. It multiplies `color`.
@@ -153,6 +156,7 @@ impl Default for Material {
             side: Side::Front,
             blending: Blending::Normal,
             transparent: false,
+            render_order: 0,
             depth_write: false,
             map: None,
             emissive_map: None,
@@ -285,6 +289,13 @@ impl Material {
     /// Blends the surface also at opacity 1.
     pub fn transparent(mut self) -> Self {
         self.transparent = true;
+        self
+    }
+
+    /// Sets the drawing order among blended meshes, for example to layer a glass shell
+    /// over translucent parts inside it.
+    pub fn render_order(mut self, order: i32) -> Self {
+        self.render_order = order;
         self
     }
 

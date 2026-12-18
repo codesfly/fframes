@@ -428,7 +428,15 @@ fn render_view(
         .map(Blended::Tri)
         .chain(sprites.iter().map(Blended::Sprite))
         .collect();
-    blended.sort_by(|a, b| b.depth().total_cmp(&a.depth()));
+    let order = |item: &Blended<'_>| match item {
+        Blended::Tri(t) => world.draws[t.draw as usize].material.render_order,
+        Blended::Sprite(_) => 0,
+    };
+    blended.sort_by(|a, b| {
+        order(a)
+            .cmp(&order(b))
+            .then_with(|| b.depth().total_cmp(&a.depth()))
+    });
     raster::rasterize(&raster::Frame {
         width: viewport.size.x as usize,
         height: viewport.size.y as usize,

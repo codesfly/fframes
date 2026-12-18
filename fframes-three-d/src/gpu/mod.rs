@@ -2593,7 +2593,7 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
 
 /// The order in which the items are drawn. The opaque items come first, grouped by pipeline
 /// and front to back within a group, because every pipeline switch stalls the GPU. The
-/// blended items follow from back to front.
+/// blended items follow in material order, back to front within each order.
 fn draw_order(items: &[DrawItem]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..items.len()).filter(|&i| !items[i].batched).collect();
     order.sort_by(|&a, &b| {
@@ -2605,7 +2605,11 @@ fn draw_order(items: &[DrawItem]) -> Vec<usize> {
                 .pipeline_rank()
                 .cmp(&ib.pipeline_rank())
                 .then(ia.depth.total_cmp(&ib.depth)),
-            (true, true) => ib.depth.total_cmp(&ia.depth),
+            (true, true) => ia
+                .material
+                .render_order
+                .cmp(&ib.material.render_order)
+                .then_with(|| ib.depth.total_cmp(&ia.depth)),
         }
     });
     order
