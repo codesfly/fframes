@@ -41,6 +41,27 @@ pub enum Shading {
     Normals,
 }
 
+/// A transparent coating that becomes more visible at grazing angles.
+///
+/// The rim weight is `(1 - abs(normal · direction_to_camera)) ^ power`. The direction
+/// points to the camera position even in orthographic views, like three.js `vViewPosition`.
+/// The coating tints the lit surface before fog and multiplies its existing alpha.
+#[derive(Debug, Clone, Copy)]
+pub struct Fresnel {
+    /// Opacity multiplier when viewed head on.
+    pub base_opacity: f32,
+    /// Extra opacity multiplier at the rim.
+    pub rim_opacity: f32,
+    /// Upper bound on the combined multiplier, in `0..1`.
+    pub max_opacity: f32,
+    /// Positive exponent. Higher values narrow the rim.
+    pub power: f32,
+    /// Linear color mixed into the lit surface at the rim.
+    pub rim_color: Rgb,
+    /// Strength of the rim tint, in `0..1`.
+    pub rim_mix: f32,
+}
+
 /// The look of a surface, after three.js `MeshStandardMaterial`.
 ///
 /// A material is a plain value, and each mesh owns its copy. To animate a property, set it
@@ -64,6 +85,8 @@ pub struct Material {
     /// the surface after the opaque geometry, sorted back to front. Otherwise the surface
     /// is opaque and the alpha of `map` and of vertex colors has no effect.
     pub opacity: f32,
+    /// Optional view-dependent opacity and rim tint. Enables blending.
+    pub fresnel: Option<Fresnel>,
     /// `0..1`, default 0.
     pub metalness: f32,
     /// `0..1`, default 1. [`Material::standard`] sets 0.5.
@@ -117,6 +140,7 @@ impl Default for Material {
             shading: Shading::Standard,
             color: Rgb::WHITE,
             opacity: 1.0,
+            fresnel: None,
             metalness: 0.0,
             roughness: 1.0,
             emissive: Rgb::BLACK,
@@ -252,6 +276,12 @@ impl Material {
         self
     }
 
+    /// Adds a transparent coating. Animate [`Self::opacity`] to fade the entire surface.
+    pub fn fresnel(mut self, coating: Fresnel) -> Self {
+        self.fresnel = Some(coating);
+        self
+    }
+
     /// Blends the surface also at opacity 1.
     pub fn transparent(mut self) -> Self {
         self.transparent = true;
@@ -313,6 +343,9 @@ impl Material {
 
     /// Whether the renderer draws the surface in the blended pass.
     pub(crate) fn is_blended(&self) -> bool {
-        self.transparent || self.opacity < 1.0 || self.blending == Blending::Additive
+        self.transparent
+            || self.opacity < 1.0
+            || self.blending == Blending::Additive
+            || self.fresnel.is_some()
     }
 }

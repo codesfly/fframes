@@ -157,6 +157,8 @@ struct DrawUniform {
     /// The repeat and offset of each map: color, emissive, metal-rough, normal, occlusion.
     uv_transforms: [[f32; 4]; 5],
     detail: [f32; 4],
+    fresnel: [f32; 4],
+    rim: [f32; 4],
 }
 
 /// `Post` in `post.wgsl`.
@@ -2399,8 +2401,19 @@ fn draw_uniform(mesh: &Mesh, model: Mat4, normal_matrix: Mat4) -> DrawUniform {
             f32::from(m.normal_map.is_some()),
             m.normal_scale,
             f32::from(m.ao_map.is_some()),
-            0.0,
+            f32::from(m.fresnel.is_some()),
         ],
+        fresnel: m.fresnel.map_or([0.0; 4], |f| {
+            [
+                f.base_opacity,
+                f.rim_opacity,
+                f.max_opacity.clamp(0.0, 1.0),
+                f.power.max(1e-6),
+            ]
+        }),
+        rim: m
+            .fresnel
+            .map_or([0.0; 4], |f| f.rim_color.0.extend(f.rim_mix).to_array()),
     }
 }
 

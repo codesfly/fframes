@@ -138,6 +138,14 @@ pub(crate) fn shade(ctx: &ShadeContext, draw: &Draw, s: &Surface) -> Vec4 {
         Shading::Standard => standard(ctx, draw, s, base, n, face, v, n_dot_v) + emissive,
     };
 
+    if let Some(coating) = m.fresnel {
+        let view = to_camera / distance.max(1e-6);
+        let rim = (1.0 - n.dot(view).abs().min(1.0)).powf(coating.power.max(1e-6));
+        rgb = rgb.lerp(coating.rim_color.0, rim * coating.rim_mix);
+        alpha *= (coating.base_opacity + rim * coating.rim_opacity)
+            .clamp(0.0, coating.max_opacity.clamp(0.0, 1.0));
+    }
+
     if m.fog
         && let Some(fog) = ctx.fog
     {

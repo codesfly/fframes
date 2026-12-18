@@ -82,8 +82,12 @@ struct Draw {
     attrs: vec4f,
     // the uv repeat and offset of each map: color, emissive, metal rough, normal, occlusion
     uv_transforms: array<vec4f, 5>,
-    // has normal map, normal scale, has ao map, 0
+    // has normal map, normal scale, has ao map, has Fresnel coating
     detail: vec4f,
+    // base opacity, rim opacity, maximum opacity, exponent
+    fresnel: vec4f,
+    // rim color, tint strength
+    rim: vec4f,
 }
 
 // The pipeline constants of a material (`Variant` in `mod.rs`). A material compiles only the
@@ -463,6 +467,13 @@ fn fs_main(in: VertexOut) -> FragmentOut {
         return out;
     } else {
         rgb = standard(in.rel, in.clip.xy, base, n, face, v, n_dot_v, metal_rough, occlusion, shadows, normal_variation) + emissive;
+    }
+
+    if (draw.detail.w > 0.5) {
+        let view = to_camera / max(distance, 1e-6);
+        let rim = pow(1.0 - min(abs(dot(n, view)), 1.0), draw.fresnel.w);
+        rgb = mix(rgb, draw.rim.rgb, rim * draw.rim.w);
+        alpha *= clamp(draw.fresnel.x + rim * draw.fresnel.y, 0.0, draw.fresnel.z);
     }
 
     if (FOG && draw.flags.z > 0.5 && frame.fog.w > 0.5) {
