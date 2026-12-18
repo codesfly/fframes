@@ -2,6 +2,12 @@
 
 This file provides guidelines for AI coding agents working on the fframes codebase.
 
+## Private repository workflow
+
+- Verify each focused change before committing it. Run the relevant tests and the formatting and lint checks below. For changes to 3D rendering, exercise the affected CPU and GPU paths and check the rendered output.
+- After verification, commit that change, push it to the current branch on the private `origin`, and confirm the remote branch points to the local commit. Keep `upstream` for fetching official updates only.
+- Keep local production footage, model assets and machine-specific benchmark files outside these commits.
+
 ## Project Overview
 
 fframes is a Rust-based video generation framework that renders videos from SVG-based scene descriptions.
