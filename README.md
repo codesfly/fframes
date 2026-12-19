@@ -9,10 +9,9 @@
   <b>Video vibe coding framework that is actually fast.</b>
 </p>
 
-> This is the Zixungou-maintained fork used by the CUAIP video workflow. It preserves the
-> upstream MIT license and tracks [dmtrKovalenko/fframes](https://github.com/dmtrKovalenko/fframes)
-> through the `upstream` remote. Student projects install fixed `v*-zxg.*` tags from this
-> repository so later source changes do not silently alter existing renders.
+> **关于本仓库（二次开发说明）**：本仓库（`codesfly/fframes`）基于上游开源项目 **[dmtrKovalenko/fframes](https://github.com/dmtrKovalenko/fframes)**（原作者 Dmitriy Kovalenko 及上游贡献者，遵循 [MIT License](./LICENSE.txt)）修改与维护，用于资讯狗（Zixungou）代码视频工作流。主要改动包括：使用固定 `v*-zxg.*` Git 标签分发源码与脚手架模板（避免后续源码变更静默影响已有工程的渲染结果）、新增 `cargo fframes check-update` / `upgrade` 版本检查与回滚升级命令，以及色调映射与柔光合成（`ToneMappedSrgb` / studio softbox）等渲染修正。本仓库仅通过 GitHub 标签与源码分发，不发布也不占用上游的 `crates.io` 或 `npm` 包名。
+>
+> **Upstream Attribution**: This repository is a Zixungou-maintained fork modified from **[dmtrKovalenko/fframes](https://github.com/dmtrKovalenko/fframes)** (Copyright (c) Dmitriy Kovalenko, [MIT License](./LICENSE.txt)). Projects created here pin `v*-zxg.*` tags from this fork for deterministic builds and upgrades, and never publish under upstream `crates.io` or `npm` package names.
 
 <p align="center">
   <a href="https://crates.io/crates/fframes"><img alt="crates.io" src="https://img.shields.io/crates/v/fframes.svg" /></a>
@@ -280,7 +279,8 @@ My dog's memorial video generator (totally randomized).
 ## Without an agent
 
 ```sh
-cargo install --locked cargo-fframes
+cargo install --locked --git https://github.com/codesfly/fframes.git \
+  --tag v1.5.0-zxg.1 cargo-fframes
 cargo fframes new my-video
 cd my-video && cargo run --release -- preview
 ```
@@ -493,4 +493,4 @@ just watch-editor # in a separate terminal, to work on the editor
 
 ## License
 
-fframes is released under the [MIT License](./LICENSE.txt).
+Released under the [MIT License](./LICENSE.txt). Modified from the original [dmtrKovalenko/fframes](https://github.com/dmtrKovalenko/fframes) project (Copyright (c) 2025-2026 Dmitriy Kovalenko).

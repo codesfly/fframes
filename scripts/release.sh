@@ -40,8 +40,18 @@ import re
 import sys
 
 version = sys.argv[1]
+main_rs = Path("cargo-fframes/src/main.rs")
+main_src = main_rs.read_text()
+main_updated, main_count = re.subn(
+    r'(const FFRAMES_RELEASE_VERSION: &str = ")\d+\.\d+\.\d+-zxg\.\d+(";)',
+    rf"\g<1>{version}\g<2>",
+    main_src,
+)
+if main_count != 1:
+    raise SystemExit(f"{main_rs}: expected 1 FFRAMES_RELEASE_VERSION pin, found {main_count}")
+main_rs.write_text(main_updated)
+
 files = [
-    Path("cargo-fframes/src/main.rs"),
     Path("scripts/new-video.sh"),
     Path("README.md"),
     Path("skills/fframes-video/SKILL.md"),
@@ -59,7 +69,7 @@ PY
 
 cargo fmt --manifest-path cargo-fframes/Cargo.toml
 cargo test -p cargo-fframes
-git add cargo-fframes/src/main.rs scripts/new-video.sh README.md skills/fframes-video/SKILL.md
+git add cargo-fframes/src/main.rs scripts/new-video.sh README.md skills/fframes-video/SKILL.md skills/fframes-video/references/3d.md skills/fframes-video/references/api.md
 if ! git diff --cached --quiet; then
   git commit -m "chore: release $VERSION"
 fi
