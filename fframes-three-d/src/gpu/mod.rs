@@ -363,9 +363,6 @@ pub(crate) struct Gpu {
     mip_layout: wgpu::BindGroupLayout,
     mip_level0: wgpu::RenderPipeline,
     mip_down: wgpu::RenderPipeline,
-    resolve_layout: wgpu::BindGroupLayout,
-    resolve_color: wgpu::RenderPipeline,
-    resolve_key: wgpu::RenderPipeline,
     linear_repeat: wgpu::Sampler,
     linear_clamp: wgpu::Sampler,
     env_sampler: wgpu::Sampler,
@@ -865,44 +862,6 @@ impl Gpu {
         };
 
         let mip_module = device.create_shader_module(wgpu::include_wgsl!("mip.wgsl"));
-        let resolve_module = device.create_shader_module(wgpu::include_wgsl!("resolve.wgsl"));
-        let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("resolve"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: true,
-                },
-                count: None,
-            }],
-        });
-        let resolve_pipeline_layout = pipeline_layout("resolve", &[Some(&resolve_layout)]);
-        let resolve_pipeline = |label: &str, format: wgpu::TextureFormat| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&resolve_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &resolve_module,
-                    entry_point: Some("vs_fullscreen"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &resolve_module,
-                    entry_point: Some("fs_resolve"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
         let mip_layout = bind_group_layout("mip", &[float_2d(0)]);
         let mip_pipeline_layout = pipeline_layout("mip", &[Some(&mip_layout)]);
         let mip_pipeline = |entry: &str| {
@@ -986,9 +945,6 @@ impl Gpu {
             mip_layout,
             mip_level0,
             mip_down,
-            resolve_layout,
-            resolve_color: resolve_pipeline("resolve color", HDR),
-            resolve_key: resolve_pipeline("resolve key", KEY),
             device,
             queue,
             queue_lock,
@@ -1831,16 +1787,7 @@ impl Gpu {
             self.blur_reflection(&mut encoder, cx, targets);
         }
 
-        let focus = camera
-            .focus
-            .filter(|f| camera.ortho_height.is_none() && f.blur > 0.0);
-        // The geometry pass. Keep multisampled color (and depth key when depth of field is
-        // active) for an explicit fixed-order resolve in `resolve.wgsl`.
-        let key_store = if focus.is_some() {
-            wgpu::StoreOp::Store
-        } else {
-            wgpu::StoreOp::Discard
-        };
+        // The geometry pass.
         let group = frame_group(
             &cx.frame_buffer,
             reflection.map_or(&self.black_hdr, |r| &r.view),
@@ -1851,15 +1798,15 @@ impl Gpu {
                 color_attachments: &[
                     Some(color_attachment(
                         &cx.msaa_color,
-                        None,
+                        Some(&cx.hdr),
                         wgpu::LoadOp::Clear(clear_main),
-                        wgpu::StoreOp::Store,
+                        wgpu::StoreOp::Discard,
                     )),
                     Some(color_attachment(
                         &cx.msaa_key,
-                        None,
+                        Some(&cx.key),
                         wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        key_store,
+                        wgpu::StoreOp::Discard,
                     )),
                 ],
                 depth_stencil_attachment: Some(depth_attachment(
@@ -1887,23 +1834,11 @@ impl Gpu {
                 pass.draw(0..6, 0..normal_count);
             }
         }
-        let resolve_msaa = |encoder: &mut wgpu::CommandEncoder,
-                            pipeline: &wgpu::RenderPipeline,
-                            src: &wgpu::TextureView,
-                            dst: &wgpu::TextureView| {
-            let group = self.bind_group(
-                "resolve",
-                &self.resolve_layout,
-                &[wgpu::BindingResource::TextureView(src)],
-            );
-            fullscreen(encoder, pipeline, &[&group], &[dst], None);
-        };
-        resolve_msaa(&mut encoder, &self.resolve_color, &cx.msaa_color, &cx.hdr);
-        if focus.is_some() {
-            resolve_msaa(&mut encoder, &self.resolve_key, &cx.msaa_key, &cx.key);
-        }
 
         // The depth of field, then the share of the moment in the average.
+        let focus = camera
+            .focus
+            .filter(|f| camera.ortho_height.is_none() && f.blur > 0.0);
         let mut post = PostUniform {
             encode: [0.0, 0.0, 0.0, weight],
             ..Default::default()
@@ -2738,13 +2673,18 @@ impl FrameContext {
                 .create_texture(descriptor)
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let multisampled =
-            |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
-                view(&wgpu::TextureDescriptor {
-                    sample_count: MSAA,
-                    ..texture_desc(label, width.max(1), height.max(1), format, usage)
-                })
-            };
+        let multisampled = |label: &str, format: wgpu::TextureFormat| {
+            view(&wgpu::TextureDescriptor {
+                sample_count: MSAA,
+                ..texture_desc(
+                    label,
+                    width.max(1),
+                    height.max(1),
+                    format,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            })
+        };
         let sampled = |label: &str, format: wgpu::TextureFormat, w: u32, h: u32| {
             view(&texture_desc(
                 label,
@@ -2786,17 +2726,9 @@ impl FrameContext {
         FrameContext {
             width,
             height,
-            msaa_color: multisampled(
-                "msaa color",
-                HDR,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            ),
-            msaa_key: multisampled(
-                "msaa key",
-                KEY,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            ),
-            depth: multisampled("depth", DEPTH, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            msaa_color: multisampled("msaa color", HDR),
+            msaa_key: multisampled("msaa key", KEY),
+            depth: multisampled("depth", DEPTH),
             hdr: sampled("hdr", HDR, width, height),
             key: sampled("key", KEY, width, height),
             tiles: sampled("dof tiles", KEY, tiles_w, tiles_h),
