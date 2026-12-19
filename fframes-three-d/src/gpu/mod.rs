@@ -434,6 +434,7 @@ struct DrawItem<'s> {
     /// Part of a batch. The batch draws it.
     batched: bool,
     cast_shadow: bool,
+    receive_shadow: bool,
     mirrored: bool,
     depth: f32,
     bounds: crate::Aabb,
@@ -1558,6 +1559,8 @@ impl Gpu {
                         instance_count,
                         batched: false,
                         cast_shadow: mesh.cast_shadow && material.casts_shadow(),
+                        receive_shadow: mesh.receive_shadow
+                            || material.shading == crate::Shading::ShadowCatcher,
                         mirrored: mesh.skin.is_none() && world.determinant() < 0.0,
                         depth: -view.transform_point3(bounds.center()).z,
                         bounds,
@@ -1570,6 +1573,8 @@ impl Gpu {
         for item in &mut items {
             item.variant.lights = light_count as u8;
         }
+        // Fit shadow frustums before batching so each receiver keeps its own world bounds.
+        let shadows = fit_shadows(&lights, &items, cx.shadow_size);
         let stream_indices = batch(&mut items, &mut streamed);
         let order = draw_order(&items);
 
@@ -1630,7 +1635,6 @@ impl Gpu {
             frame.hemi_ground = ground.extend(0.0).to_array();
         }
         let env = self.set_environment(&mut frame, scene);
-        let shadows = fit_shadows(&lights, &items, cx.shadow_size);
         for (uniform, shadow) in frame.shadows.iter_mut().zip(&shadows) {
             *uniform = shadow.unwrap_or_else(GpuShadow::zeroed);
         }
@@ -2463,22 +2467,31 @@ fn fit_shadows(lights: &Lights, items: &[DrawItem], map_size: u32) -> Vec<Option
         .iter()
         .take(MAX_SHADOWS)
         .map(|(direction, settings)| {
-            let bounds = settings.bounds.unwrap_or_else(|| {
-                items
-                    .iter()
-                    .filter(|it| it.cast_shadow)
-                    .fold(crate::Aabb::EMPTY, |acc, it| acc.union(it.bounds))
-            });
+            let (bounds, receivers): (crate::Aabb, Vec<&crate::Aabb>) =
+                if let Some(bounds) = settings.bounds {
+                    (bounds, Vec::new())
+                } else {
+                    let bounds = items
+                        .iter()
+                        .filter(|it| it.cast_shadow)
+                        .fold(crate::Aabb::EMPTY, |acc, it| acc.union(it.bounds));
+                    let receivers = items
+                        .iter()
+                        .filter(|it| it.receive_shadow)
+                        .map(|it| &it.bounds)
+                        .collect();
+                    (bounds, receivers)
+                };
             if bounds.is_empty() {
                 return None;
             }
-            let f = fit(*direction, &bounds, map_size as usize);
+            let f = fit(*direction, &bounds, receivers, map_size as usize, settings);
             Some(GpuShadow {
                 view_proj: f.view_proj.to_cols_array(),
                 params: [
                     f.texel_world,
                     f.depth_per_texel,
-                    settings.softness.max(0.0),
+                    settings.softness_texels(f.texel_world),
                     settings.strength.clamp(0.0, 1.0),
                 ],
                 params2: [settings.bias, map_size as f32, 0.0, 0.0],
@@ -2579,6 +2592,7 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
             instance_count: 1,
             batched: false,
             cast_shadow: first.cast_shadow,
+            receive_shadow: first.receive_shadow,
             mirrored: first.mirrored,
             depth,
             bounds,

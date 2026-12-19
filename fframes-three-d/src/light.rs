@@ -46,15 +46,21 @@ pub struct DirectionalLight {
 pub struct Shadow {
     /// The size of the square shadow map in texels. Default 2048.
     pub map_size: u32,
-    /// The radius of the soft shadow filter in shadow map texels. Default 1.5.
+    /// The radius of the soft shadow filter in shadow map texels. Default 1.5. Ignored
+    /// when [`Shadow::softness_world`] is set.
     pub softness: f32,
+    /// Optional radius of the soft shadow filter in world units. When set, it overrides
+    /// [`Shadow::softness`] so shadow edges keep the same world width as the fitted shadow
+    /// box changes size.
+    pub softness_world: Option<f32>,
     /// The darkness of the shadow, `0..1`. Default 1.
     pub strength: f32,
     /// The depth bias in shadow map texels. It prevents shadow acne on lit surfaces.
     /// Default 1.5.
     pub bias: f32,
-    /// The world box that receives shadows. `None`, the default, fits the box of all
-    /// shadow casters. Set it when the casters are far apart.
+    /// The world box that receives shadows. `None`, the default, fits the map's width to
+    /// the shadow casters and extends its far plane to include shadow receivers inside
+    /// that light column. Set it when the casters are far apart or to fix the texel grid.
     pub bounds: Option<Aabb>,
 }
 
@@ -63,10 +69,20 @@ impl Default for Shadow {
         Self {
             map_size: 2048,
             softness: 1.5,
+            softness_world: None,
             strength: 1.0,
             bias: 1.5,
             bounds: None,
         }
+    }
+}
+
+impl Shadow {
+    /// Returns the soft shadow filter radius in shadow map texels for `texel_world`.
+    pub(crate) fn softness_texels(&self, texel_world: f32) -> f32 {
+        self.softness_world
+            .map_or(self.softness, |world| world / texel_world.max(1e-6))
+            .max(0.0)
     }
 }
 
