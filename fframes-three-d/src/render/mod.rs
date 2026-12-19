@@ -341,6 +341,10 @@ impl Renderer {
             .map(|(direction, settings)| ShadowMap::build(*direction, settings, &world))
             .collect();
         let baked = scene.environment.baked();
+        let diffuse_panels = match &scene.environment {
+            crate::Environment::Studio(studio) => studio.diffuse_panels().collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
         let ortho = camera.ortho_height.is_some();
         let view_proj = camera.view_projection(width as f32 / height as f32);
         // The shading of the frame. The reflection changes only the camera fields.
@@ -349,6 +353,7 @@ impl Renderer {
             shadows: &shadows,
             environment: &scene.environment,
             baked: baked.as_deref(),
+            diffuse_panels: &diffuse_panels,
             fog: scene.fog,
             background: &scene.background,
             camera_position: camera.position,

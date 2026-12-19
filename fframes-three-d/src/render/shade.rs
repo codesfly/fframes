@@ -20,6 +20,7 @@ pub(crate) struct ShadeContext<'a> {
     /// shadow.
     pub shadows: &'a [Option<ShadowMap>],
     pub environment: &'a Environment,
+    pub diffuse_panels: &'a [(Vec3, f32, Vec3)],
     /// The radiance of the studio as a panorama, see [`crate::Environment::baked`].
     pub baked: Option<&'a crate::EnvironmentMap>,
     pub fog: Option<Fog>,
@@ -305,7 +306,11 @@ fn standard(
     let env = ctx.environment;
     let has_env = !matches!(env, Environment::None);
     if has_env {
-        irradiance += env.irradiance(n) * m.env_intensity;
+        let light = match env {
+            Environment::Studio(studio) => studio.irradiance(n, ctx.diffuse_panels.iter().copied()),
+            _ => env.irradiance(n),
+        };
+        irradiance += light * m.env_intensity;
     }
     let mut indirect = diffuse * irradiance;
     let occlusion = match &m.ao_map {

@@ -15,7 +15,7 @@ struct Light {
 }
 
 struct SoftBox {
-    // xyz direction, solid angle
+    // xyz direction, diffuse weight
     direction: vec4f,
     // rgb, 0
     color: vec4f,

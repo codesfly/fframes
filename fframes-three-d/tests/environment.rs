@@ -139,3 +139,40 @@ fn softbox_softness_feathers_edges_and_distinctly_caches_bake() {
     );
     assert_ne!(a.rgba, b.rgba);
 }
+
+#[test]
+fn dark_card_occludes_the_projected_area_of_a_rectangle() {
+    // Independently integrate cos(theta) dOmega over a plane at unit distance.
+    let remaining = |width: f32, height: f32| {
+        let studio = Environment::Studio(Studio {
+            sky: Rgb::WHITE,
+            horizon: Rgb::WHITE,
+            ground: Rgb::WHITE,
+            softboxes: vec![SoftBox::new(-Vec3::Y, width, height, Rgb::BLACK).replace()],
+            intensity: 1.0,
+            rotation: 0.0,
+        });
+        studio.irradiance(-Vec3::Y).x
+    };
+    for (width, height) in [(115.0_f32, 115.0_f32), (135.0, 40.0), (22.0, 76.0)] {
+        let dx = (width.to_radians() * 0.5).tan() / 128.0;
+        let dy = (height.to_radians() * 0.5).tan() / 128.0;
+        let mut sum = 0.0_f64;
+        for i in 0..128 {
+            for j in 0..128 {
+                let x = (i as f32 + 0.5) * dx;
+                let y = (j as f32 + 0.5) * dy;
+                sum += f64::from((1.0 + x * x + y * y).powi(-2));
+            }
+        }
+        let expected = 1.0 - 4.0 * dx * dy * sum as f32 / std::f32::consts::PI;
+        let actual = remaining(width, height);
+        assert!(
+            (actual - expected).abs() < 0.0001,
+            "{width}x{height}: {actual} vs {expected}"
+        );
+    }
+    assert!(remaining(180.0, 180.0).abs() < 1e-6);
+    assert!((remaining(180.0, 60.0) - 0.5).abs() < 1e-6);
+    assert!((remaining(0.0, 90.0) - 1.0).abs() < 1e-6);
+}

@@ -1911,11 +1911,12 @@ impl Gpu {
                 frame.env_sky = studio.sky.0.extend(0.0).to_array();
                 frame.env_horizon = studio.horizon.0.extend(0.0).to_array();
                 frame.env_ground = studio.ground.0.extend(0.0).to_array();
-                for (uniform, b) in frame.softboxes.iter_mut().zip(&studio.softboxes) {
-                    let solid_angle = 4.0 * b.half_size.x.sin() * b.half_size.y.sin();
+                for (uniform, (direction, weight, color)) in
+                    frame.softboxes.iter_mut().zip(studio.diffuse_panels())
+                {
                     *uniform = GpuSoftBox {
-                        direction: b.direction.extend(solid_angle).to_array(),
-                        color: studio.irradiance_color(b).extend(0.0).to_array(),
+                        direction: direction.extend(weight).to_array(),
+                        color: color.extend(0.0).to_array(),
                     };
                 }
                 Some(self.env_map(&studio.baked()))

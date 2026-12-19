@@ -129,6 +129,27 @@ impl SoftBox {
         let u = self.direction.cross(Vec3::Y).normalize_or(Vec3::X);
         (u, u.cross(self.direction))
     }
+
+    /// Weight for the diffuse light along the panel's axis.
+    fn diffuse_weight(&self) -> f32 {
+        if self.blending == SoftBoxBlending::Additive {
+            // Preserve the brightness of studios authored with additive lights.
+            return 4.0 * self.half_size.x.sin() * self.half_size.y.sin();
+        }
+        // A replacement panel occludes the backdrop over its projected solid angle.
+        // Integrate the four edges on the unit sphere, pairing opposite edges. At
+        // 90 degrees a half-angle spans the entire half-plane along that axis.
+        let half = self.half_size.clamp(Vec2::ZERO, Vec2::splat(FRAC_PI_2));
+        let edge = |a: f32, b: f32| {
+            let (sa, ca) = a.sin_cos();
+            let (sb, cb) = b.sin_cos();
+            sa * (sb * ca.max(0.0)).atan2(cb.max(0.0))
+        };
+        if half.min_element() == FRAC_PI_2 {
+            return PI;
+        }
+        2.0 * (edge(half.x, half.y) + edge(half.y, half.x))
+    }
 }
 
 impl Environment {
@@ -225,7 +246,7 @@ impl Environment {
     pub fn irradiance(&self, normal: Vec3) -> Vec3 {
         match self {
             Environment::None => Vec3::ZERO,
-            Environment::Studio(studio) => studio.irradiance(normal),
+            Environment::Studio(studio) => studio.irradiance(normal, studio.diffuse_panels()),
             Environment::Map {
                 map,
                 intensity,
@@ -398,7 +419,7 @@ impl Studio {
 
     /// Net linear color contribution of `b` to diffuse irradiance, accounting for the
     /// occluded backdrop when `b` uses [`SoftBoxBlending::Replace`].
-    pub(crate) fn irradiance_color(&self, b: &SoftBox) -> Vec3 {
+    fn irradiance_color(&self, b: &SoftBox) -> Vec3 {
         match b.blending {
             SoftBoxBlending::Additive => b.color.0,
             SoftBoxBlending::Replace => {
@@ -407,14 +428,24 @@ impl Studio {
         }
     }
 
-    /// The diffuse light on a surface that faces `normal`, see [`Environment::irradiance`].
-    fn irradiance(&self, normal: Vec3) -> Vec3 {
+    /// Prepare the direction, projected weight and net radiance once per panel per frame.
+    pub(crate) fn diffuse_panels(&self) -> impl Iterator<Item = (Vec3, f32, Vec3)> {
+        self.softboxes
+            .iter()
+            .map(|b| (b.direction, b.diffuse_weight(), self.irradiance_color(b)))
+    }
+
+    /// Use the center cosine for tilted surfaces. This is exact while the entire
+    /// rectangular panel is above the surface horizon and approximate as it crosses it.
+    pub(crate) fn irradiance(
+        &self,
+        normal: Vec3,
+        panels: impl Iterator<Item = (Vec3, f32, Vec3)>,
+    ) -> Vec3 {
         let normal = rotate_y(normal, -self.rotation);
         let mut color = gradient(normal.y, self.sky, self.horizon, self.ground, 1.0);
-        for b in &self.softboxes {
-            let solid_angle = 4.0 * b.half_size.x.sin() * b.half_size.y.sin();
-            color +=
-                self.irradiance_color(b) * (solid_angle * normal.dot(b.direction).max(0.0) / PI);
+        for (direction, weight, radiance) in panels {
+            color += radiance * (weight * normal.dot(direction).max(0.0) / PI);
         }
         color.max(Vec3::ZERO) * self.intensity
     }
