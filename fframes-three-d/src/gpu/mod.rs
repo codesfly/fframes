@@ -30,9 +30,10 @@ use glam::{Mat3, Mat4, Vec3, Vec4};
 use wgpu::util::DeviceExt;
 
 use crate::material::Shading;
+use crate::render::post::encode_display;
 use crate::render::prepare::{self, LightInfo, LightKind, Lights};
 use crate::render::shadow::fit;
-use crate::render::{Pixels, Renderer, ToneMapping};
+use crate::render::{BlendSpace, Pixels, Renderer, ToneMapping};
 use crate::scene::{Background, Fog, Object};
 use crate::{Blending, Camera, Environment, Geometry, Material, Mesh, Scene, Side, Texture};
 
@@ -137,6 +138,7 @@ struct FrameUniform {
     background_color: [f32; 4],
     counts: [f32; 4],
     clip_plane: [f32; 4],
+    encode: [f32; 4],
     lights: [GpuLight; MAX_LIGHTS],
     softboxes: [GpuSoftBox; MAX_SOFTBOXES],
     shadows: [GpuShadow; MAX_SHADOWS],
@@ -1448,7 +1450,15 @@ impl Gpu {
         let mut context = self.take_context(renderer.width, renderer.height, shadow_size);
         let weight = 1.0 / moments.len().max(1) as f32;
         for (i, (scene, camera)) in moments.iter().enumerate() {
-            self.render_moment(&mut context, scene, camera, weight, i, moments.len() == 1);
+            self.render_moment(
+                &mut context,
+                renderer,
+                scene,
+                camera,
+                weight,
+                i,
+                moments.len() == 1,
+            );
         }
         context
     }
@@ -1456,9 +1466,11 @@ impl Gpu {
     /// Renders the moment with index `moment` and adds it with `weight` to the average of
     /// the frame. Moment 0 starts a new average. `single` tells that the moment is the
     /// whole frame.
+    #[allow(clippy::too_many_arguments)]
     fn render_moment(
         &self,
         cx: &mut FrameContext,
+        renderer: &Renderer,
         scene: &Scene,
         camera: &Camera,
         weight: f32,
@@ -1651,6 +1663,9 @@ impl Gpu {
             cx.prepare_reflection(&self.device, size(width), size(height));
         }
         let reflection = reflector.and(cx.reflection.as_ref());
+        let tone = tone_mapping_code(renderer.tone_mapping);
+        let display_blend = renderer.blend_space == BlendSpace::ToneMappedSrgb;
+        frame.encode = [renderer.exposure, tone, f32::from(display_blend), 0.0];
         frame.counts = [
             light_count as f32,
             env.as_ref().map_or(0.0, |(_, levels)| *levels as f32),
@@ -1675,6 +1690,8 @@ impl Gpu {
                 .to_array();
             mirrored.viewport = [rw, rh, focal * rh / height as f32, camera.near];
             mirrored.clip_plane = reflector.plane().to_array();
+            // Reflections are sampled as linear HDR inside `standard()`.
+            mirrored.encode[2] = 0.0;
             self.queue
                 .write_buffer(&targets.frame_buffer, 0, bytemuck::bytes_of(&mirrored));
         }
@@ -1719,6 +1736,18 @@ impl Gpu {
                 a: 1.0,
             },
             _ => wgpu::Color::TRANSPARENT,
+        };
+        let clear_main = match &scene.background {
+            Background::Color(c) if display_blend => {
+                let s = encode_display(c.0, renderer.exposure, renderer.tone_mapping);
+                wgpu::Color {
+                    r: f64::from(s.x),
+                    g: f64::from(s.y),
+                    b: f64::from(s.z),
+                    a: 1.0,
+                }
+            }
+            _ => clear,
         };
         let has_background = matches!(scene.background, Background::Environment { .. });
 
@@ -1770,7 +1799,7 @@ impl Gpu {
                     Some(color_attachment(
                         &cx.msaa_color,
                         Some(&cx.hdr),
-                        wgpu::LoadOp::Clear(clear),
+                        wgpu::LoadOp::Clear(clear_main),
                         wgpu::StoreOp::Discard,
                     )),
                     Some(color_attachment(
@@ -2118,15 +2147,17 @@ impl Gpu {
                 );
             }
         }
-        let tone = match renderer.tone_mapping {
-            ToneMapping::Linear => 0.0,
-            ToneMapping::Aces => 1.0,
-            ToneMapping::Neutral => 2.0,
-        };
+        let tone = tone_mapping_code(renderer.tone_mapping);
+        let already_encoded = f32::from(renderer.blend_space == BlendSpace::ToneMappedSrgb);
         pass(
             PostUniform {
                 bloom: [0.0, 0.0, 0.0, bloom.map_or(0.0, |b| b.strength)],
-                encode: [renderer.exposure, tone, f32::from(bloom.is_some()), 1.0],
+                encode: [
+                    renderer.exposure,
+                    tone,
+                    f32::from(bloom.is_some()),
+                    already_encoded,
+                ],
                 ..Default::default()
             },
             &self.post.encode,
@@ -2601,6 +2632,14 @@ fn batch(items: &mut Vec<DrawItem>, streamed: &mut Vec<Vertex>) -> Vec<u32> {
         items.push(batch);
     }
     indices
+}
+
+fn tone_mapping_code(tone_mapping: ToneMapping) -> f32 {
+    match tone_mapping {
+        ToneMapping::Linear => 0.0,
+        ToneMapping::Aces => 1.0,
+        ToneMapping::Neutral => 2.0,
+    }
 }
 
 /// The order in which the items are drawn. The opaque items come first, grouped by pipeline

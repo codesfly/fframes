@@ -4,6 +4,7 @@ use std::f32::consts::PI;
 
 use glam::{Vec2, Vec3, Vec4};
 
+use super::post::ToneMapping;
 use super::prepare::{Draw, LightKind, Lights};
 use super::reflection::ReflectionMap;
 use super::shadow::ShadowMap;
@@ -30,6 +31,9 @@ pub(crate) struct ShadeContext<'a> {
     pub reflection: Option<&'a ReflectionMap>,
     /// The size of the view in pixels. The reflection has the same alignment.
     pub viewport: Vec2,
+    /// When set, each shaded fragment is exposed, tone mapped and sRGB encoded before
+    /// blending (see [`crate::BlendSpace::ToneMappedSrgb`]). Always `None` for reflections.
+    pub display_encode: Option<(f32, ToneMapping)>,
 }
 
 impl ShadeContext<'_> {
@@ -158,6 +162,10 @@ pub(crate) fn shade(ctx: &ShadeContext, draw: &Draw, s: &Surface) -> Vec4 {
 
     // As on the GPU, whose 16 bit float target would overflow to infinity.
     let rgb = rgb.clamp(Vec3::ZERO, Vec3::splat(30000.0));
+    let rgb = match ctx.display_encode {
+        Some((exposure, tone_mapping)) => super::post::encode_display(rgb, exposure, tone_mapping),
+        None => rgb,
+    };
     // An opaque surface covers its pixels whatever the alpha of its texture, as in three.js.
     let alpha = if m.is_blended() { alpha } else { 1.0 };
     match m.blending {

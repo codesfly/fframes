@@ -274,8 +274,19 @@ fn render_tile(
                         let r = s.radius;
                         let falloff = 1.0 - ((d - r * 0.3) / (r * 0.7 + 0.5)).clamp(0.0, 1.0);
                         let a = falloff * falloff;
-                        let src =
-                            (s.color * a).extend(if s.additive { 0.0 } else { a * s.opacity });
+                        let rgb = match frame.shade.display_encode {
+                            Some((exposure, tone_mapping)) => {
+                                let straight = if s.opacity > 0.0 {
+                                    s.color / s.opacity
+                                } else {
+                                    Vec3::ZERO
+                                };
+                                super::post::encode_display(straight, exposure, tone_mapping)
+                                    * (a * s.opacity)
+                            }
+                            None => s.color * a,
+                        };
+                        let src = rgb.extend(if s.additive { 0.0 } else { a * s.opacity });
                         for k in 0..ns {
                             if s.z > test_depth[base + k] {
                                 colors[base + k] = blend(colors[base + k], src, s.additive);
@@ -367,14 +378,19 @@ fn shade_tri(frame: &Frame, t: &ScreenTri, at: Vec2) -> Vec4 {
 
 /// The background of the pixel `x`, `y`.
 fn background(frame: &Frame, x: usize, y: usize) -> Vec4 {
-    match frame.shade.background {
-        Background::Transparent => Vec4::ZERO,
-        Background::Color(c) => c.0.extend(1.0),
+    let rgb = match frame.shade.background {
+        Background::Transparent => return Vec4::ZERO,
+        Background::Color(c) => c.0,
         Background::Environment { blur } => {
             let dir = ray(frame, x as f32 + 0.5, y as f32 + 0.5);
-            frame.shade.env_radiance(dir, *blur).extend(1.0)
+            frame.shade.env_radiance(dir, *blur)
         }
-    }
+    };
+    let rgb = match frame.shade.display_encode {
+        Some((exposure, tone_mapping)) => super::post::encode_display(rgb, exposure, tone_mapping),
+        None => rgb,
+    };
+    rgb.extend(1.0)
 }
 
 /// The world direction of the ray through the screen point `x`, `y`.

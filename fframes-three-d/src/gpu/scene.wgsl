@@ -60,6 +60,8 @@ struct Frame {
     counts: vec4f,
     // the plane of the reflector: xyz normal, w offset
     clip_plane: vec4f,
+    // exposure, tone mapping (0 linear, 1 aces, 2 neutral), display-space blend (0/1), 0
+    encode: vec4f,
     lights: array<Light, 16>,
     softboxes: array<SoftBox, 8>,
     shadows: array<Shadow, 2>,
@@ -138,6 +140,69 @@ fn normalize_or(v: vec3f, fallback: vec3f) -> vec3f {
         return v / l;
     }
     return fallback;
+}
+
+// Display encoding, matching `post.wgsl` and `render/post.rs`, used when
+// `BlendSpace::ToneMappedSrgb` encodes each fragment before blending and MSAA resolve.
+fn aces_map(color: vec3f) -> vec3f {
+    let input = mat3x3f(
+        vec3f(0.59719, 0.07600, 0.02840),
+        vec3f(0.35458, 0.90834, 0.13383),
+        vec3f(0.04823, 0.01566, 0.83777),
+    );
+    let output = mat3x3f(
+        vec3f(1.60475, -0.10208, -0.00327),
+        vec3f(-0.53108, 1.10813, -0.07276),
+        vec3f(-0.07367, -0.00605, 1.07602),
+    );
+    let v = input * (color / 0.6);
+    let a = v * (v + 0.0245786) - 0.000090537;
+    let b = v * (0.983729 * v + 0.432951) + 0.238081;
+    return clamp(output * (a / b), vec3f(0.0), vec3f(1.0));
+}
+
+fn neutral_map(color_in: vec3f) -> vec3f {
+    let start = 0.8 - 0.04;
+    let desaturation = 0.15;
+    var color = color_in;
+    let x = min(color.r, min(color.g, color.b));
+    var offset = 0.04;
+    if (x < 0.08) {
+        offset = x - 6.25 * x * x;
+    }
+    color -= offset;
+    let peak = max(color.r, max(color.g, color.b));
+    if (peak < start) {
+        return max(color, vec3f(0.0));
+    }
+    let d = 1.0 - start;
+    let new_peak = 1.0 - d * d / (peak + d - start);
+    color *= new_peak / peak;
+    let g = 1.0 - 1.0 / (desaturation * (peak - new_peak) + 1.0);
+    return max(mix(color, vec3f(new_peak), g), vec3f(0.0));
+}
+
+fn linear_to_srgb_ch(c: f32) -> f32 {
+    if (c <= 0.0031308) {
+        return c * 12.92;
+    }
+    return 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+}
+
+fn encode_display(rgb_in: vec3f) -> vec3f {
+    let straight = max(rgb_in, vec3f(0.0)) * frame.encode.x;
+    var mapped = clamp(straight, vec3f(0.0), vec3f(1.0));
+    let tone = i32(frame.encode.y);
+    if (tone == 1) {
+        mapped = aces_map(straight);
+    } else if (tone == 2) {
+        mapped = clamp(neutral_map(straight), vec3f(0.0), vec3f(1.0));
+    }
+    return vec3f(
+        linear_to_srgb_ch(mapped.r),
+        linear_to_srgb_ch(mapped.g),
+        linear_to_srgb_ch(mapped.b),
+    );
 }
 
 // The environment.
@@ -491,6 +556,9 @@ fn fs_main(in: VertexOut) -> FragmentOut {
     }
     // The HDR target is a 16 bit float. A sharp sun glint can overflow to infinity.
     rgb = clamp(rgb, vec3f(0.0), vec3f(30000.0));
+    if (frame.encode.z > 0.5) {
+        rgb = encode_display(rgb);
+    }
     // An opaque surface covers its pixels whatever the alpha of its texture.
     if (draw.flags.w < 0.5) {
         alpha = 1.0;
@@ -669,6 +737,9 @@ fn fs_background(in: FullscreenOut) -> FragmentOut {
         let dir = normalize_or(far.xyz / far.w - near.xyz / near.w, vec3f(0.0, 0.0, -1.0));
         out.color = vec4f(env_radiance(dir, frame.background.y), 1.0);
     }
+    if (frame.encode.z > 0.5) {
+        out.color = vec4f(encode_display(out.color.rgb), 1.0);
+    }
     return out;
 }
 
@@ -729,7 +800,13 @@ fn particle_alpha(in: ParticleOut) -> f32 {
 fn fs_particle_additive(in: ParticleOut) -> FragmentOut {
     var out: FragmentOut;
     out.key = vec4f(0.0);
-    out.color = vec4f(in.color.rgb * particle_alpha(in), 0.0);
+    let a = particle_alpha(in);
+    var rgb = in.color.rgb * a;
+    if (frame.encode.z > 0.5) {
+        let straight = in.color.rgb / max(in.color.a, 1e-6);
+        rgb = encode_display(straight) * (in.color.a * a);
+    }
+    out.color = vec4f(rgb, 0.0);
     return out;
 }
 
@@ -738,6 +815,11 @@ fn fs_particle_normal(in: ParticleOut) -> FragmentOut {
     var out: FragmentOut;
     out.key = vec4f(0.0);
     let a = particle_alpha(in);
-    out.color = vec4f(in.color.rgb * a, in.color.a * a);
+    var rgb = in.color.rgb * a;
+    if (frame.encode.z > 0.5) {
+        let straight = in.color.rgb / max(in.color.a, 1e-6);
+        rgb = encode_display(straight) * (in.color.a * a);
+    }
+    out.color = vec4f(rgb, in.color.a * a);
     return out;
 }

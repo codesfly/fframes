@@ -62,6 +62,26 @@ pub enum ToneMapping {
     Neutral,
 }
 
+/// The color space in which transparent surfaces and multisample edges are blended.
+///
+/// Set it with [`Renderer::blend_space`](super::Renderer::blend_space).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BlendSpace {
+    /// Blend and resolve in premultiplied linear HDR, then apply exposure, tone mapping and
+    /// sRGB encoding once at the end. The default.
+    #[default]
+    HdrLinear,
+    /// Apply exposure, tone mapping and sRGB encoding to each shaded fragment before
+    /// premultiplied blending and 4x MSAA resolve.
+    ///
+    /// Matches three.js `WebGLRenderer` drawing directly into an sRGB framebuffer without a
+    /// post-processing composer: bright transparent glass highlights do not wash out darker
+    /// surfaces behind them, and single-sample HDR specular spikes are compressed before
+    /// MSAA resolve. Planar reflections still render in linear HDR. When `bloom`, depth of
+    /// field or motion blur are enabled, they operate on display-referred sRGB values.
+    ToneMappedSrgb,
+}
+
 /// An image of linear premultiplied colors, row major. The bloom and the reflection filter
 /// it.
 pub(crate) struct Image {
@@ -250,44 +270,73 @@ static SRGB: LazyLock<Vec<u8>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Tone maps `hdr` and encodes it as premultiplied sRGB RGBA8, the format of `usvgr`
-/// images.
+/// Applies `exposure`, `tone_mapping` and linear-to-sRGB encoding to a straight linear color.
+#[inline]
+pub(crate) fn encode_display(rgb: Vec3, exposure: f32, tone_mapping: ToneMapping) -> Vec3 {
+    let straight = rgb.max(Vec3::ZERO) * exposure;
+    let mapped = match tone_mapping {
+        ToneMapping::Linear => straight.clamp(Vec3::ZERO, Vec3::ONE),
+        ToneMapping::Aces => aces(straight),
+        ToneMapping::Neutral => neutral(straight).clamp(Vec3::ZERO, Vec3::ONE),
+    };
+    Vec3::new(
+        linear_to_srgb(mapped.x),
+        linear_to_srgb(mapped.y),
+        linear_to_srgb(mapped.z),
+    )
+}
+
+/// Tone maps `hdr` (unless `blend_space` already encoded each fragment) and encodes it as
+/// premultiplied sRGB RGBA8, the format of `usvgr` images.
 pub(crate) fn encode(
     hdr: &[Vec4],
     width: usize,
     height: usize,
     exposure: f32,
     tone_mapping: ToneMapping,
+    blend_space: BlendSpace,
 ) -> Vec<u8> {
     let lut: &[u8] = &SRGB;
+    let already_encoded = blend_space == BlendSpace::ToneMappedSrgb;
     let mut out = vec![0u8; width * height * 4];
     out.par_chunks_mut(width * 4)
         .enumerate()
         .for_each(|(y, row)| {
             for (x, out) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let px = hdr[y * width + x];
-                let rgb = px.truncate().max(Vec3::ZERO) * exposure;
+                let rgb = if already_encoded {
+                    px.truncate().max(Vec3::ZERO)
+                } else {
+                    px.truncate().max(Vec3::ZERO) * exposure
+                };
                 // Light without coverage (glows, additive blending) becomes partly opaque light.
                 let alpha = px.w.max(rgb.max_element().min(1.0)).clamp(0.0, 1.0);
                 if alpha <= 0.0 {
                     continue;
                 }
                 let straight = rgb / alpha;
-                let mapped = match tone_mapping {
-                    ToneMapping::Linear => straight.clamp(Vec3::ZERO, Vec3::ONE),
-                    ToneMapping::Aces => aces(straight),
-                    ToneMapping::Neutral => neutral(straight).clamp(Vec3::ZERO, Vec3::ONE),
-                };
                 let a8 = (alpha * 255.0 + 0.5) as u8;
                 let alpha = f32::from(a8) / 255.0;
                 // An ordered dither against banding in dark gradients.
                 let dither = (bayer(x, y) - 0.5) / 255.0;
-                let channel = |c: f32| {
-                    let i = ((c * (LUT_SIZE - 1) as f32) as usize).min(LUT_SIZE - 1);
-                    let srgb = f32::from(lut[i]) / 255.0;
-                    (((srgb + dither) * alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
-                };
-                *out = [channel(mapped.x), channel(mapped.y), channel(mapped.z), a8];
+                if already_encoded {
+                    let srgb = straight.clamp(Vec3::ZERO, Vec3::ONE);
+                    let pack =
+                        |c: f32| (((c + dither) * alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    *out = [pack(srgb.x), pack(srgb.y), pack(srgb.z), a8];
+                } else {
+                    let mapped = match tone_mapping {
+                        ToneMapping::Linear => straight.clamp(Vec3::ZERO, Vec3::ONE),
+                        ToneMapping::Aces => aces(straight),
+                        ToneMapping::Neutral => neutral(straight).clamp(Vec3::ZERO, Vec3::ONE),
+                    };
+                    let channel = |c: f32| {
+                        let i = ((c * (LUT_SIZE - 1) as f32) as usize).min(LUT_SIZE - 1);
+                        let srgb = f32::from(lut[i]) / 255.0;
+                        (((srgb + dither) * alpha).clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+                    };
+                    *out = [channel(mapped.x), channel(mapped.y), channel(mapped.z), a8];
+                }
             }
         });
     out

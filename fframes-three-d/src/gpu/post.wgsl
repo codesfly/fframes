@@ -6,7 +6,8 @@ struct Post {
     dof: vec4f,
     // threshold, knee, up weight, strength
     bloom: vec4f,
-    // exposure, tone mapping (0 linear, 1 aces, 2 neutral), has bloom, accumulate weight
+    // exposure, tone mapping (0 linear, 1 aces, 2 neutral), has bloom,
+    // accumulate weight in `fs_accumulate` or already-encoded flag (0/1) in `fs_encode`
     encode: vec4f,
     // texel size of the source (1 / width, 1 / height), 0, 0
     texel: vec4f,
@@ -307,22 +308,28 @@ fn fs_encode(in: FullscreenOut) -> @location(0) vec4f {
     if (post.encode.z > 0.5) {
         px = vec4f(px.rgb + textureSampleLevel(aux_tex, src_sampler, in.uv, 0.0).rgb * post.bloom.w, px.a);
     }
-    let rgb = max(px.rgb, vec3f(0.0)) * post.encode.x;
+    let already = post.encode.w > 0.5;
+    let rgb = max(px.rgb, vec3f(0.0)) * select(post.encode.x, 1.0, already);
     // Light without coverage (glows, additive surfaces) becomes partly opaque.
     let alpha = clamp(max(px.a, min(max(rgb.r, max(rgb.g, rgb.b)), 1.0)), 0.0, 1.0);
     if (alpha <= 0.0) {
         return vec4f(0.0);
     }
     let straight = rgb / alpha;
-    var mapped = clamp(straight, vec3f(0.0), vec3f(1.0));
-    let tone = i32(post.encode.y);
-    if (tone == 1) {
-        mapped = aces(straight);
-    } else if (tone == 2) {
-        mapped = clamp(neutral(straight), vec3f(0.0), vec3f(1.0));
+    var encoded: vec3f;
+    if (already) {
+        encoded = clamp(straight, vec3f(0.0), vec3f(1.0));
+    } else {
+        var mapped = clamp(straight, vec3f(0.0), vec3f(1.0));
+        let tone = i32(post.encode.y);
+        if (tone == 1) {
+            mapped = aces(straight);
+        } else if (tone == 2) {
+            mapped = clamp(neutral(straight), vec3f(0.0), vec3f(1.0));
+        }
+        encoded = vec3f(to_srgb(mapped.r), to_srgb(mapped.g), to_srgb(mapped.b));
     }
     let a8 = floor(alpha * 255.0 + 0.5) / 255.0;
     let dither = (bayer(p) - 0.5) / 255.0;
-    let encoded = vec3f(to_srgb(mapped.r), to_srgb(mapped.g), to_srgb(mapped.b));
     return vec4f(clamp((encoded + dither) * a8, vec3f(0.0), vec3f(1.0)), a8);
 }

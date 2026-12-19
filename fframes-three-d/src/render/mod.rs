@@ -2,7 +2,7 @@
 //! (the CPU backend, the Skia backend, the wasm editor) and gives the same pixels on all
 //! of them.
 
-mod post;
+pub(crate) mod post;
 pub(crate) mod prepare;
 mod raster;
 pub(crate) mod reflection;
@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use glam::{Vec2, Vec4};
 use rayon::prelude::*;
 
-pub use post::{Bloom, ToneMapping};
+pub use post::{BlendSpace, Bloom, ToneMapping};
 
 use crate::{Camera, Scene};
 use prepare::{Viewport, World};
@@ -49,6 +49,8 @@ pub struct Renderer {
     pub exposure: f32,
     /// How HDR colors map to the display.
     pub tone_mapping: ToneMapping,
+    /// The color space in which transparent surfaces and multisample edges are blended.
+    pub blend_space: BlendSpace,
     /// The glow around bright pixels, `None` for no glow.
     pub bloom: Option<Bloom>,
     /// Render on the GPU when the `wgpu` feature of fframes is on, see [`Renderer::gpu`].
@@ -156,6 +158,7 @@ impl Renderer {
             antialias: true,
             exposure: 1.0,
             tone_mapping: ToneMapping::Aces,
+            blend_space: BlendSpace::HdrLinear,
             bloom: None,
             gpu: cfg!(feature = "gpu"),
         }
@@ -198,6 +201,12 @@ impl Renderer {
     /// Sets how HDR colors map to the display, see [`ToneMapping`].
     pub fn tone_mapping(mut self, tone_mapping: ToneMapping) -> Self {
         self.tone_mapping = tone_mapping;
+        self
+    }
+
+    /// Sets the color space used for alpha blending and 4x MSAA resolve, see [`BlendSpace`].
+    pub fn blend_space(mut self, blend_space: BlendSpace) -> Self {
+        self.blend_space = blend_space;
         self
     }
 
@@ -311,7 +320,14 @@ impl Renderer {
         Pixels {
             width: self.width,
             height: self.height,
-            rgba: post::encode(&hdr, width, height, self.exposure, self.tone_mapping),
+            rgba: post::encode(
+                &hdr,
+                width,
+                height,
+                self.exposure,
+                self.tone_mapping,
+                self.blend_space,
+            ),
         }
     }
 
@@ -339,6 +355,7 @@ impl Renderer {
             ortho_forward: ortho.then(|| camera.forward()),
             reflection: None,
             viewport: Vec2::new(width as f32, height as f32),
+            display_encode: None,
         };
 
         // The reflection renders first, because the surfaces that show it sample it.
@@ -367,6 +384,8 @@ impl Renderer {
 
         let shade = ShadeContext {
             reflection: reflection.as_ref(),
+            display_encode: (self.blend_space == BlendSpace::ToneMappedSrgb)
+                .then_some((self.exposure, self.tone_mapping)),
             ..frame
         };
         let viewport = Viewport {

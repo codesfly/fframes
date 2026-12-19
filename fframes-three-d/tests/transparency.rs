@@ -142,3 +142,130 @@ fn blended_depth_write_occludes_later_meshes_behind_it() {
         );
     }
 }
+
+#[test]
+fn tone_mapped_srgb_preserves_interior_saturation_and_matches_opaque() {
+    let camera = Camera::orthographic(4.0).at(0.0, 0.0, 5.0);
+    let mut scene = Scene::new().background(Background::Color(Rgb::hex(0x304050)));
+    // Opaque vermilion panel covering the center.
+    scene.add(Node::mesh(
+        Geometry::plane(2.0, 2.0),
+        Material::unlit(0xb8280c),
+    ));
+    // Bright HDR white highlight layer (like clearcoat glass) covering only the right half.
+    scene.add(
+        Node::mesh(
+            Geometry::plane(1.0, 2.0),
+            Material::unlit(Rgb::WHITE * 4.0).opacity(0.3),
+        )
+        .at(0.5, 0.0, 1.0),
+    );
+    // Faint transparent glass over background on the far right (no opaque surface behind).
+    scene.add(
+        Node::mesh(
+            Geometry::plane(0.5, 2.0),
+            Material::unlit(Rgb::hex(0xeee8dd)).opacity(0.25),
+        )
+        .at(1.5, 0.0, 1.0),
+    );
+
+    let mut cpu_srgb: Option<Vec<u8>> = None;
+    for base in renderers() {
+        let hdr = base
+            .clone()
+            .tone_mapping(ToneMapping::Aces)
+            .exposure(1.1)
+            .blend_space(BlendSpace::HdrLinear)
+            .render_pixels(&scene, &camera);
+        let srgb = base
+            .tone_mapping(ToneMapping::Aces)
+            .exposure(1.1)
+            .blend_space(BlendSpace::ToneMappedSrgb)
+            .render_pixels(&scene, &camera);
+        // Solid background and uncovered opaque vermilion match across both blend spaces.
+        for (x, y) in [(10, 64), (48, 64)] {
+            let a = hdr.get(x, y);
+            let b = srgb.get(x, y);
+            assert!(
+                a.iter().zip(b).all(|(x, y)| x.abs_diff(y) <= 2),
+                "opaque mismatch at ({x},{y}): hdr={a:?} srgb={b:?}"
+            );
+        }
+        // Under the bright HDR glass layer, ToneMappedSrgb keeps much stronger red chroma.
+        let g_hdr = hdr.get(80, 64);
+        let g_srgb = srgb.get(80, 64);
+        let chroma_hdr = i32::from(g_hdr[0]) - i32::from(g_hdr[1]);
+        let chroma_srgb = i32::from(g_srgb[0]) - i32::from(g_srgb[1]);
+        assert!(
+            chroma_srgb > chroma_hdr + 40,
+            "expected stronger red under glass: hdr={g_hdr:?} srgb={g_srgb:?}"
+        );
+        if let Some(ref cpu) = cpu_srgb {
+            let diff = srgb
+                .rgba
+                .iter()
+                .zip(cpu)
+                .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                .sum::<f64>()
+                / srgb.rgba.len() as f64;
+            assert!(diff < 1.0, "cpu vs gpu ToneMappedSrgb diff={diff:.3}");
+        } else {
+            cpu_srgb = Some(srgb.rgba);
+        }
+    }
+}
+
+#[test]
+fn tone_mapped_srgb_keeps_transparent_alpha_and_planar_reflections_in_sync() {
+    let mut scene = Scene::new()
+        .environment(Environment::studio())
+        .reflector(Reflector::floor());
+    scene.add(
+        Node::mesh(
+            Geometry::floor(8.0, 8.0),
+            Material::metal(0xffffff, 0.05).reflection(1.0),
+        )
+        .shadows(false, false),
+    );
+    scene.add(
+        Node::mesh(
+            Geometry::cuboid(1.0, 1.0, 1.0),
+            Material::unlit(Rgb::WHITE * 3.0),
+        )
+        .at(0.0, 0.6, 0.0),
+    );
+    scene.add(
+        Node::mesh(
+            Geometry::plane(2.0, 2.0),
+            Material::unlit(0xd04020).opacity(0.35),
+        )
+        .at(0.0, 0.6, 1.0),
+    );
+    let camera = Camera::perspective(40.0)
+        .at(0.0, 1.6, 4.0)
+        .look_at(vec3(0.0, 0.4, 0.0));
+    let mut cpu_px: Option<Vec<u8>> = None;
+    for base in renderers() {
+        let px = base
+            .tone_mapping(ToneMapping::Aces)
+            .blend_space(BlendSpace::ToneMappedSrgb)
+            .render_pixels(&scene, &camera);
+        // Empty top corner remains transparent.
+        assert_eq!(px.get(4, 4), [0, 0, 0, 0]);
+        if let Some(ref cpu) = cpu_px {
+            let diff = px
+                .rgba
+                .iter()
+                .zip(cpu)
+                .map(|(a, b)| f64::from(a.abs_diff(*b)))
+                .sum::<f64>()
+                / px.rgba.len() as f64;
+            assert!(
+                diff < 2.5,
+                "reflection ToneMappedSrgb cpu vs gpu diff={diff:.3}"
+            );
+        } else {
+            cpu_px = Some(px.rgba);
+        }
+    }
+}
