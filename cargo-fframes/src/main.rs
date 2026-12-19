@@ -9,7 +9,9 @@ use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-const FFRAMES_GIT: &str = "https://github.com/dmtrKovalenko/fframes";
+const FFRAMES_GIT: &str = "https://github.com/codesfly/fframes";
+const UPSTREAM_FFRAMES_GIT: &str = "https://github.com/dmtrKovalenko/fframes";
+const FFRAMES_RELEASE_VERSION: &str = "1.5.0-zxg.1";
 
 const LIB_SINGLE_SCENE: &str = include_str!("../templates/lib_single_scene.rs.tmpl");
 const LIB_MULTI_SCENE: &str = include_str!("../templates/lib_multi_scene.rs.tmpl");
@@ -31,6 +33,12 @@ struct Cli {
 enum Command {
     /// Create a new video project.
     New(NewArgs),
+    /// Print the installed fork version and source repository.
+    Version,
+    /// Check the public fork for a newer tagged release.
+    CheckUpdate,
+    /// Pin an existing video project to a tagged fork release.
+    Upgrade(UpgradeArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -131,13 +139,23 @@ struct NewArgs {
     /// Use a local fframes checkout instead of crates.io.
     #[arg(long, conflicts_with = "git")]
     fframes_path: Option<PathBuf>,
-    /// Depend on the `main` branch of the fframes repository instead of the crates.io release
-    /// matching this version of cargo-fframes.
+    /// Depend on the fork's `main` branch instead of the tagged release matching this tool.
+    /// This is for contributors; student projects should keep the default fixed tag.
     #[arg(long)]
     git: bool,
     /// Never ask, use defaults for everything not passed.
     #[arg(short, long)]
     yes: bool,
+}
+
+#[derive(Debug, clap::Args)]
+struct UpgradeArgs {
+    /// Tagged release to install, for example `1.5.0-zxg.2` or `v1.5.0-zxg.2`.
+    #[arg(long)]
+    version: String,
+    /// Project directory containing Cargo.toml (default: current directory).
+    #[arg(long, default_value = ".")]
+    project: PathBuf,
 }
 
 struct Project {
@@ -160,6 +178,12 @@ fn main() -> ExitCode {
 
     let result = match cli.command {
         Command::New(args) => new(args),
+        Command::Version => {
+            print_version();
+            Ok(())
+        }
+        Command::CheckUpdate => check_update(),
+        Command::Upgrade(args) => upgrade(args),
     };
 
     match result {
@@ -169,6 +193,276 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn release_tag(version: &str) -> String {
+    format!("v{}", version.trim_start_matches('v'))
+}
+
+fn parse_release_version(raw: &str) -> Result<semver::Version, String> {
+    let normalized = raw.trim().trim_start_matches('v');
+    let version = semver::Version::parse(normalized)
+        .map_err(|e| format!("invalid fframes version {raw:?}: {e}"))?;
+    if !version
+        .pre
+        .as_str()
+        .split('.')
+        .any(|identifier| identifier == "zxg")
+    {
+        return Err(format!(
+            "{raw:?} is not a zixungou fork release (expected a version such as 1.5.0-zxg.1)"
+        ));
+    }
+    Ok(version)
+}
+
+fn print_version() {
+    println!(
+        "cargo-fframes {}\nrelease tag: {}\nrepository: {}",
+        env!("CARGO_PKG_VERSION"),
+        release_tag(FFRAMES_RELEASE_VERSION),
+        FFRAMES_GIT
+    );
+}
+
+fn remote_release_versions(output: &str) -> Vec<semver::Version> {
+    let mut versions: Vec<_> = output
+        .lines()
+        .filter_map(|line| line.split_once("refs/tags/v").map(|(_, version)| version))
+        .filter_map(|version| parse_release_version(version).ok())
+        .collect();
+    versions.sort();
+    versions.dedup();
+    versions
+}
+
+fn fetch_release_versions() -> Result<Vec<semver::Version>, String> {
+    let output = std::process::Command::new("git")
+        .args(["ls-remote", "--tags", "--refs", FFRAMES_GIT])
+        .output()
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "failed to query {FFRAMES_GIT}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(remote_release_versions(&String::from_utf8_lossy(
+        &output.stdout,
+    )))
+}
+
+fn check_update() -> Result<(), String> {
+    let current = parse_release_version(FFRAMES_RELEASE_VERSION)?;
+    let latest = fetch_release_versions()?
+        .into_iter()
+        .next_back()
+        .ok_or("the public fork has no tagged zixungou release yet")?;
+    if latest > current {
+        println!(
+            "Update available: v{current} -> v{latest}\n\
+             Run: cargo install --locked --force --git {FFRAMES_GIT} --tag v{latest} cargo-fframes\n\
+             Then in each video project: cargo fframes upgrade --version v{latest}"
+        );
+    } else {
+        println!("cargo-fframes v{current} is up to date.");
+    }
+    Ok(())
+}
+
+fn is_fframes_dependency(name: &str, item: &toml_edit::Item) -> bool {
+    if name == "fframes" || name.starts_with("fframes-") || name.starts_with("fframes_") {
+        return true;
+    }
+    item.as_inline_table()
+        .and_then(|table| table.get("package"))
+        .and_then(toml_edit::Value::as_str)
+        .is_some_and(|package| {
+            package == "fframes"
+                || package.starts_with("fframes-")
+                || package.starts_with("fframes_")
+        })
+}
+
+fn update_dependency_item(
+    name: &str,
+    item: &mut toml_edit::Item,
+    tag: &str,
+) -> Result<bool, String> {
+    if !is_fframes_dependency(name, item) {
+        return Ok(false);
+    }
+    if item.as_str().is_some() {
+        let mut table = toml_edit::InlineTable::new();
+        table.insert("git", FFRAMES_GIT.into());
+        table.insert("tag", tag.into());
+        *item = toml_edit::value(table);
+        return Ok(true);
+    }
+    if let Some(table) = item.as_inline_table_mut() {
+        if table.contains_key("workspace") || table.contains_key("path") {
+            return Ok(false);
+        }
+        if let Some(git) = table.get("git").and_then(toml_edit::Value::as_str)
+            && git != FFRAMES_GIT
+            && git != UPSTREAM_FFRAMES_GIT
+        {
+            return Err(format!(
+                "dependency {name} uses an unrelated git repository: {git}"
+            ));
+        }
+        for key in ["version", "branch", "rev"] {
+            table.remove(key);
+        }
+        table.insert("git", FFRAMES_GIT.into());
+        table.insert("tag", tag.into());
+        return Ok(true);
+    }
+    if let Some(table) = item.as_table_mut() {
+        if table.contains_key("workspace") || table.contains_key("path") {
+            return Ok(false);
+        }
+        if let Some(git) = table.get("git").and_then(toml_edit::Item::as_str)
+            && git != FFRAMES_GIT
+            && git != UPSTREAM_FFRAMES_GIT
+        {
+            return Err(format!(
+                "dependency {name} uses an unrelated git repository: {git}"
+            ));
+        }
+        for key in ["version", "branch", "rev"] {
+            table.remove(key);
+        }
+        table.insert("git", toml_edit::value(FFRAMES_GIT));
+        table.insert("tag", toml_edit::value(tag));
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn update_dependency_table(
+    table: &mut dyn toml_edit::TableLike,
+    tag: &str,
+) -> Result<usize, String> {
+    let names: Vec<_> = table.iter().map(|(name, _)| name.to_owned()).collect();
+    let mut changed = 0;
+    for name in names {
+        if update_dependency_item(
+            &name,
+            table
+                .get_mut(&name)
+                .expect("dependency key came from this table"),
+            tag,
+        )? {
+            changed += 1;
+        }
+    }
+    Ok(changed)
+}
+
+fn update_manifest_table(table: &mut toml_edit::Table, tag: &str) -> Result<usize, String> {
+    let mut changed = 0;
+    for dependency_table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(item) = table.get_mut(dependency_table)
+            && let Some(dependencies) = item.as_table_like_mut()
+        {
+            changed += update_dependency_table(dependencies, tag)?;
+        }
+    }
+    if let Some(targets) = table
+        .get_mut("target")
+        .and_then(toml_edit::Item::as_table_mut)
+    {
+        for (_, target) in targets.iter_mut() {
+            if let Some(target) = target.as_table_mut() {
+                changed += update_manifest_table(target, tag)?;
+            }
+        }
+    }
+    Ok(changed)
+}
+
+fn update_manifest_content(source: &str, version: &semver::Version) -> Result<String, String> {
+    let mut document = source
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| format!("invalid Cargo.toml: {e}"))?;
+    let changed =
+        update_manifest_table(document.as_table_mut(), &release_tag(&version.to_string()))?;
+    if changed == 0 {
+        return Err(
+            "no upgradable fframes dependencies found (workspace/path dependencies are left unchanged)"
+                .into(),
+        );
+    }
+    Ok(document.to_string())
+}
+
+fn remote_tag_exists(tag: &str) -> Result<(), String> {
+    let reference = format!("refs/tags/{tag}");
+    let status = std::process::Command::new("git")
+        .args([
+            "ls-remote",
+            "--exit-code",
+            "--tags",
+            FFRAMES_GIT,
+            &reference,
+        ])
+        .status()
+        .map_err(|e| format!("failed to run git: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{tag} is not published at {FFRAMES_GIT}"))
+    }
+}
+
+fn restore_file(path: &Path, original: Option<&[u8]>) -> Result<(), String> {
+    match original {
+        Some(content) => std::fs::write(path, content).map_err(|e| e.to_string()),
+        None if path.exists() => std::fs::remove_file(path).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
+fn upgrade(args: UpgradeArgs) -> Result<(), String> {
+    let version = parse_release_version(&args.version)?;
+    let tag = release_tag(&version.to_string());
+    remote_tag_exists(&tag)?;
+
+    let project = std::path::absolute(&args.project).map_err(|e| e.to_string())?;
+    let manifest_path = project.join("Cargo.toml");
+    let lock_path = project.join("Cargo.lock");
+    let original_manifest = std::fs::read(&manifest_path)
+        .map_err(|e| format!("failed to read {}: {e}", manifest_path.display()))?;
+    let original_lock = std::fs::read(&lock_path).ok();
+    let source = std::str::from_utf8(&original_manifest)
+        .map_err(|e| format!("{} is not UTF-8: {e}", manifest_path.display()))?;
+    let updated = update_manifest_content(source, &version)?;
+    std::fs::write(&manifest_path, updated)
+        .map_err(|e| format!("failed to update {}: {e}", manifest_path.display()))?;
+
+    let status = std::process::Command::new("cargo")
+        .arg("check")
+        .current_dir(&project)
+        .status()
+        .map_err(|e| format!("failed to run cargo check: {e}"))?;
+    if !status.success() {
+        restore_file(&manifest_path, Some(&original_manifest))?;
+        restore_file(&lock_path, original_lock.as_deref())?;
+        return Err(format!(
+            "cargo check failed; restored Cargo.toml{}",
+            if original_lock.is_some() {
+                " and Cargo.lock"
+            } else {
+                ""
+            }
+        ));
+    }
+    println!(
+        "Updated {} to {tag} and verified it with cargo check.",
+        manifest_path.display()
+    );
+    Ok(())
 }
 
 fn valid_name(name: &str) -> Result<(), String> {
@@ -450,10 +744,13 @@ fn new(args: NewArgs) -> Result<(), String> {
                     None if from_git => std::array::from_fn(|_| {
                         format!("git = \"{FFRAMES_GIT}\", branch = \"main\"")
                     }),
-                    // fframes and cargo-fframes are released together with the same version, so
-                    // the generated project uses exactly the fframes this template was written for.
+                    // The fork and cargo-fframes are released together. Student projects pin the
+                    // matching public tag so a later main-branch change cannot alter their render.
                     None => std::array::from_fn(|_| {
-                        format!("version = \"={}\"", env!("CARGO_PKG_VERSION"))
+                        format!(
+                            "git = \"{FFRAMES_GIT}\", tag = \"{}\"",
+                            release_tag(FFRAMES_RELEASE_VERSION)
+                        )
                     }),
                 };
                 (
@@ -598,6 +895,57 @@ mod tests {
     }
 
     #[test]
+    fn release_versions_are_zixungou_tags() {
+        assert_eq!(
+            parse_release_version("v1.5.0-zxg.2").unwrap().to_string(),
+            "1.5.0-zxg.2"
+        );
+        assert!(parse_release_version("1.5.0").is_err());
+        assert!(parse_release_version("v1.5.0-beta.1").is_err());
+        let versions = remote_release_versions(
+            "a\trefs/tags/v1.5.0\nb\trefs/tags/v1.5.0-zxg.2\nc\trefs/tags/v1.5.0-zxg.10\n",
+        );
+        assert_eq!(
+            versions
+                .into_iter()
+                .map(|version| version.to_string())
+                .collect::<Vec<_>>(),
+            ["1.5.0-zxg.2", "1.5.0-zxg.10"]
+        );
+    }
+
+    #[test]
+    fn upgrade_rewrites_all_fork_dependencies_and_preserves_features() {
+        let source = r#"
+[dependencies]
+fframes = { version = "=1.5.0", features = ["cli"] }
+renamed = { package = "fframes-native-player", git = "https://github.com/dmtrKovalenko/fframes", branch = "main", optional = true }
+unrelated = "1"
+
+[target.'cfg(not(windows))'.dependencies]
+fframes = { git = "https://github.com/codesfly/fframes", rev = "abc", features = ["h264"] }
+
+[target.'cfg(unix)'.dependencies]
+fframes-dylib = { path = "../fframes-dylib" }
+"#;
+        let version = parse_release_version("1.5.0-zxg.3").unwrap();
+        let updated = update_manifest_content(source, &version).unwrap();
+        assert_eq!(updated.matches("tag = \"v1.5.0-zxg.3\"").count(), 3);
+        assert_eq!(
+            updated
+                .matches("git = \"https://github.com/codesfly/fframes\"")
+                .count(),
+            3
+        );
+        assert!(!updated.contains("branch = "));
+        assert!(!updated.contains("rev = "));
+        assert!(updated.contains("features = [\"cli\"]"));
+        assert!(updated.contains("features = [\"h264\"]"));
+        assert!(updated.contains("fframes-dylib = { path = \"../fframes-dylib\" }"));
+        assert!(updated.contains("unrelated = \"1\""));
+    }
+
+    #[test]
     fn standalone_videos_use_the_shared_engine_by_default() {
         let dir = std::env::temp_dir().join(format!("fframes-template-{}", std::process::id()));
         for (name, flags) in [("platform", &[][..]), ("cpu", &["--backend", "cpu"][..])] {
@@ -608,13 +956,15 @@ mod tests {
                     .chain([project.to_str().unwrap()])
                     .chain(flags.iter().copied()),
             );
-            let Command::New(args) = cli.command;
+            let Command::New(args) = cli.command else {
+                unreachable!()
+            };
             new(args).unwrap();
             let manifest = std::fs::read_to_string(project.join("Cargo.toml")).unwrap();
             assert!(manifest.contains("default = [\"dynamic-linking\"]"));
             assert!(manifest.contains(&format!(
-                "fframes-dylib = {{ version = \"={}\", optional = true }}",
-                env!("CARGO_PKG_VERSION")
+                "fframes-dylib = {{ git = \"{FFRAMES_GIT}\", tag = \"{}\", optional = true }}",
+                release_tag(FFRAMES_RELEASE_VERSION)
             )));
             assert!(manifest.contains("[profile.release]\nincremental = true\ncodegen-units = 16"));
             assert!(!manifest.contains("debug ="));

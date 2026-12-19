@@ -9,6 +9,11 @@
   <b>Video vibe coding framework that is actually fast.</b>
 </p>
 
+> This is the Zixungou-maintained fork used by the CUAIP video workflow. It preserves the
+> upstream MIT license and tracks [dmtrKovalenko/fframes](https://github.com/dmtrKovalenko/fframes)
+> through the `upstream` remote. Student projects install fixed `v*-zxg.*` tags from this
+> repository so later source changes do not silently alter existing renders.
+
 <p align="center">
   <a href="https://crates.io/crates/fframes"><img alt="crates.io" src="https://img.shields.io/crates/v/fframes.svg" /></a>
   <a href="https://docs.rs/fframes"><img alt="docs.rs" src="https://img.shields.io/docsrs/fframes" /></a>
@@ -28,7 +33,9 @@ fframes is a framework for rendering videos from code. Assuming you are not goin
 Start with a skill and ask your favorite AI agent to make something you want. Then iterate.
 
 ```sh
-npx skills add https://fframes.studio
+cargo install --locked --git https://github.com/codesfly/fframes.git \
+  --tag v1.5.0-zxg.1 cargo-fframes
+cargo fframes new my-video --yes
 ```
 
 ## Here is how your videos composed in the code 
@@ -355,8 +362,8 @@ into the window buffer. This is separate from the tiny-skia project backend sele
 `cargo fframes new` takes `--template single-scene|multi-scene`, `--format landscape|portrait|square|uhd`, `--fps`,
 `--title` and `--backend`. On macOS and Linux (arm64, x86_64) the first build downloads prebuilt Skia and ffmpeg
 libraries and takes under a minute on a fast machine; other targets and feature combinations
-compile them from source (up to ~20 minutes). Later builds take seconds. To track `main`, install with
-`--git https://github.com/dmtrKovalenko/fframes`.
+compile them from source (up to ~20 minutes). Later builds take seconds. Contributors who need to
+track the fork's `main` can install with `--git https://github.com/codesfly/fframes`.
 
 A project generated with `--backend cpu` skips Skia and does not include the `preview` command.
 To inspect a frame without the preview window, run:

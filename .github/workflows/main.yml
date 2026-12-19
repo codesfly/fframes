@@ -283,59 +283,19 @@ jobs:
         run: cargo doc --no-deps -p fframes-media -p fframes --features fframes/cli,fframes/captions,fframes/compile-time-svgtree,fframes/exif,fframes/3d
 
   release:
-    # A v* tag publishes that version, the nightly schedule publishes main as a prerelease
-    # (scripts/release-version.sh). Not every push to main: crates.io allows only a few
-    # dozen new versions of existing crates in a short time and a release has eleven crates.
-    name: Publish release
-    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || ((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
+    # Fork releases are source-only GitHub Releases. Never publish the upstream crate/npm names.
+    name: Create GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-zxg.')
     runs-on: ubuntu-latest
-    # npm trusted publishing: the job proves its identity to npm with an OIDC token instead of a secret
     permissions:
-      contents: write # the GitHub release of a tag
-      id-token: write
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          # Node 24 ships npm 11.5+, the first npm that can publish through trusted publishing
-          node-version: 24
-          registry-url: https://registry.npmjs.org
-          cache: "pnpm"
-
-      - name: Install frontend deps
-        run: pnpm install --frozen-lockfile --prefer-offline
-
-      - uses: actions-rust-lang/setup-rust-toolchain@v1
-        with:
-          toolchain: stable
-          cache: true
-          cache-key: "v3-rust"
-
-      - name: Publish crates and @fframes/editor
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          git fetch --tags --force
-          VERSION="$(scripts/release-version.sh)"
-          # A night without new commits on main has nothing new to publish
-          if [[ "$GITHUB_REF" != refs/tags/* ]] &&
-            curl -sf -A "fframes-release (github.com/dmtrKovalenko/fframes)" \
-              "https://crates.io/api/v1/crates/fframes/$VERSION" >/dev/null; then
-            echo "fframes $VERSION is already published"
-            exit 0
-          fi
-          scripts/publish.sh "$VERSION"
-
       - name: GitHub release
-        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME"

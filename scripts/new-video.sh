@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # Creates a new fframes video project.
 #
-#   curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fframes/main/scripts/new-video.sh | bash -s -- my-video
+#   curl -fsSL https://raw.githubusercontent.com/codesfly/fframes/v1.5.0-zxg.1/scripts/new-video.sh | bash -s -- my-video
 #
 # Every argument is passed to `cargo fframes new`, e.g.:
 #
 #   ... | bash -s -- my-video --format portrait --fps 60 --backend skia-metal --yes
 #
 # Without --yes it asks for anything not passed when a terminal is attached. It installs
-# `cargo-fframes` from crates.io if it is missing (FFRAMES_FROM_GIT=1 installs the `main`
-# branch instead) and checks the system dependencies (Rust, ffmpeg, pkg-config) first.
+# the matching public fork tag if it is missing and checks the system dependencies
+# (Rust, ffmpeg, pkg-config) first. FFRAMES_FROM_GIT=1 follows main for contributors.
 set -euo pipefail
 
-REPO="${FFRAMES_REPO:-https://github.com/dmtrKovalenko/fframes}"
+REPO="${FFRAMES_REPO:-https://github.com/codesfly/fframes}"
 BRANCH="${FFRAMES_BRANCH:-main}"
+VERSION="${FFRAMES_VERSION:-1.5.0-zxg.1}"
 
 say() { printf '\033[1m%s\033[0m\n' "$*" >&2; }
 fail() { printf '\033[31merror:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -31,13 +32,16 @@ if ((${#missing[@]})); then
   esac
 fi
 
-if ! cargo fframes --help >/dev/null 2>&1 || [[ "${FFRAMES_REINSTALL:-}" == "1" ]]; then
+installed_release="$(cargo fframes version 2>/dev/null || true)"
+if [[ "${FFRAMES_REINSTALL:-}" == "1" ]] ||
+  [[ "$installed_release" != *"repository: $REPO"* ]] ||
+  [[ "${FFRAMES_FROM_GIT:-}" != "1" && "$installed_release" != *"release tag: v$VERSION"* ]]; then
   if [[ "${FFRAMES_FROM_GIT:-}" == "1" ]]; then
     say "Installing cargo-fframes from $REPO ($BRANCH)"
     cargo install --locked --git "$REPO" --branch "$BRANCH" cargo-fframes
   else
-    say "Installing cargo-fframes from crates.io"
-    cargo install --locked cargo-fframes
+    say "Installing cargo-fframes v$VERSION from $REPO"
+    cargo install --locked --git "$REPO" --tag "v$VERSION" cargo-fframes
   fi
 fi
 

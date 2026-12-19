@@ -4,9 +4,9 @@ For VTT/JSON subtitles, typed word metadata, reusable highlights and caching, se
 [captions.md](captions.md). The `captions` feature adds SVG rendering; subtitle parsing
 and media loading remain available without it.
 
-Examples in the fframes repository worth reading: [beta](https://github.com/dmtrKovalenko/fframes/tree/main/examples/beta) (scenes, images), [audio-announce](https://github.com/dmtrKovalenko/fframes/tree/main/examples/audio-announce)
-(audio visualisation, video sources), [teej-podcast](https://github.com/dmtrKovalenko/fframes/tree/main/examples/teej-podcast) (Skia backend, stereo
-media loaded at runtime), [shaders](https://github.com/dmtrKovalenko/fframes/tree/main/examples/shaders) and [neon-triangle](https://github.com/dmtrKovalenko/fframes/tree/main/examples/neon-triangle) (GPU
+Examples in the fframes repository worth reading: [beta](https://github.com/codesfly/fframes/tree/v1.5.0-zxg.1/examples/beta) (scenes, images), [audio-announce](https://github.com/codesfly/fframes/tree/v1.5.0-zxg.1/examples/audio-announce)
+(audio visualisation, video sources), [teej-podcast](https://github.com/codesfly/fframes/tree/v1.5.0-zxg.1/examples/teej-podcast) (Skia backend, stereo
+media loaded at runtime), [shaders](https://github.com/codesfly/fframes/tree/v1.5.0-zxg.1/examples/shaders) and [neon-triangle](https://github.com/codesfly/fframes/tree/v1.5.0-zxg.1/examples/neon-triangle) (GPU
 shaders).
 
 ## svgr!

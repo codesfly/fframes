@@ -542,6 +542,8 @@ version = "1.5.0"
 dependencies = [
  "clap",
  "dialoguer",
+ "semver",
+ "toml_edit",
 ]
 
 [[package]]

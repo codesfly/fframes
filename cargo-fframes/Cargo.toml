@@ -3,13 +3,14 @@ name = "cargo-fframes"
 version = "1.5.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/dmtrKovalenko/fframes"
-homepage = "https://fframes.studio"
-description = "Creates new fframes video projects: `cargo fframes new my-video`"
+repository = "https://github.com/codesfly/fframes"
+description = "Creates and upgrades video projects for the Zixungou fframes fork"
 
 [dependencies]
 clap = { version = "4.5", features = ["derive"] }
 dialoguer = { version = "0.11", default-features = false }
+semver = "1"
+toml_edit = "0.22"
 
 [[bin]]
 name = "cargo-fframes"

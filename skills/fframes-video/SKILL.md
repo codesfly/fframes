@@ -8,7 +8,7 @@ description: >-
 
 # Making videos with fframes
 
-[fframes](https://github.com/dmtrKovalenko/fframes) is a Rust library that renders video from
+[fframes](https://github.com/codesfly/fframes) is a Rust library that renders video from
 code. A video is a Rust struct with a `render_frame(frame) -> Svgr` method: for every frame it
 returns an SVG tree, built with the `svgr!` macro (SVG markup with `{rust expressions}`).
 Scenes split the timeline, `timeline!` and springs animate values, an audio map places sound,
@@ -100,13 +100,13 @@ fframes README.
 For a new project, install or update `cargo-fframes` to get the latest template. Skip setup for existing projects.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/dmtrKovalenko/fframes/main/scripts/new-video.sh | FFRAMES_REINSTALL=1 bash -s -- my-video --yes
+curl -fsSL https://raw.githubusercontent.com/codesfly/fframes/v1.5.0-zxg.1/scripts/new-video.sh | FFRAMES_REINSTALL=1 bash -s -- my-video --yes
 ```
 
 Or use Cargo directly.
 
 ```bash
-cargo install --locked cargo-fframes &&
+cargo install --locked --git https://github.com/codesfly/fframes.git --tag v1.5.0-zxg.1 cargo-fframes &&
   cargo fframes new my-video --format landscape --fps 30 --yes
 ```
 
@@ -130,6 +130,12 @@ Start `cargo build --release` early so dependencies compile while you work.
 Use `cargo run --release -- <command>` for CPU and GPU work, including frame checks.
 The generated project already configures fast release rebuilds. For repeated commands, use
 the shell function `F` (short for fframes).
+
+At the start of work on an existing project, run `cargo fframes check-update`. Tell the user
+when a newer `v*-zxg.*` release exists, but do not change the project's pinned renderer without
+their request. Upgrade explicitly with `cargo fframes upgrade --version vX.Y.Z-zxg.N`; the
+command updates every fframes Git dependency, runs `cargo check`, and restores the manifest
+and lockfile if verification fails.
 
 ```bash
 F() { cargo run --release -- "$@"; }
@@ -207,7 +213,7 @@ times with commas.
 fframes also has a web editor with a timeline and scrubbing, useful when a person wants to
 tweak a video interactively. It runs the video compiled to WebAssembly and needs Node.js plus
 `wasm-pack`; the setup is the `editor/` folder of the hello-world example in the fframes
-repository (<https://github.com/dmtrKovalenko/fframes/tree/main/examples/hello-world>).
+repository (<https://github.com/codesfly/fframes/tree/v1.5.0-zxg.1/examples/hello-world>).
 Mention it when the user asks for a GUI editor. For watching use `preview`, and for your own
 review use the CLI.
 
