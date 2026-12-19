@@ -172,6 +172,13 @@ fn gpu_frames_do_not_depend_on_earlier_frames() {
     let after = renderer.render_pixels(&scene, &camera);
     compare("after_other_shot", &fresh, &after);
     assert_eq!(fresh.rgba, after.rgba);
+
+    // Depth-of-field resolves `msaa_key` explicitly too and must stay bit-identical.
+    let (showcase, cam) = common::showcase();
+    let focused = cam.focus_on(vec3(-0.8, 0.6, 0.6), 14.0);
+    let dof_a = renderer.render_pixels(&showcase, &focused);
+    let dof_b = renderer.render_pixels(&showcase, &focused);
+    assert_eq!(dof_a.rgba, dof_b.rgba);
 }
 
 /// A shadow light with small bounds far from the origin, and a caster far above them,
