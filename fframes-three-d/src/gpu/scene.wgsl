@@ -277,7 +277,7 @@ fn env_irradiance(n_in: vec3f) -> vec3f {
             let direction = b.direction;
             color += b.color.rgb * (direction.w * max(dot(n, direction.xyz), 0.0) / PI);
         }
-        return color * intensity;
+        return max(color, vec3f(0.0)) * intensity;
     }
     if (kind == 2) {
         return textureSampleLevel(env_tex, env_sampler, equirect_uv(n), frame.counts.y - 1.0).rgb * intensity;

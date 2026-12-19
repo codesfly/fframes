@@ -32,6 +32,13 @@ pub enum Environment {
 }
 
 /// A procedural photo studio, see [`Environment::Studio`] and [`Environment::studio`].
+///
+/// Unlike three.js `PMREMGenerator::fromScene`, softboxes default to
+/// [`SoftBoxBlending::Additive`] (added on top of the sky/horizon/ground gradient). When
+/// porting a three.js studio scene with opaque light panels, dark floor cards or
+/// negative-fill cards, set [`SoftBox::replace`] on each box and pass an edge feathering
+/// angle with [`SoftBox::softness`] (matching `PMREMGenerator`'s blur sigma in radians).
+/// Note that the GPU diffuse irradiance pass reads the first 8 softboxes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Studio {
     /// The linear radiance of the backdrop straight up.
@@ -47,15 +54,32 @@ pub struct Studio {
     pub rotation: f32,
 }
 
-/// A rectangular light in a [`Studio`], as seen from the center of the scene.
+/// How a [`SoftBox`] combines with the [`Studio`] backdrop and earlier softboxes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SoftBoxBlending {
+    /// Adds the box's radiance on top of the backdrop. The default.
+    #[default]
+    Additive,
+    /// Replaces the backdrop behind the box, like an opaque emissive panel or a dark
+    /// negative-fill card in a three.js `PMREMGenerator` scene.
+    Replace,
+}
+
+/// A rectangular light (or negative-fill card) in a [`Studio`], as seen from the center of
+/// the scene.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoftBox {
     /// The unit direction from the scene to the center of the box.
     pub direction: Vec3,
     /// Half the width and half the height of the box, as angles in radians.
     pub half_size: Vec2,
-    /// The linear radiance. It is usually well above 1.
+    /// The linear radiance. Usually well above 1 for light panels, and near 0 for dark
+    /// negative-fill cards with [`SoftBoxBlending::Replace`].
     pub color: Rgb,
+    /// Extra angular edge feathering in radians, added on top of roughness blur. Default 0.
+    pub softness: f32,
+    /// How the box combines with the backdrop. Default [`SoftBoxBlending::Additive`].
+    pub blending: SoftBoxBlending,
 }
 
 impl SoftBox {
@@ -71,7 +95,33 @@ impl SoftBox {
             direction: direction.normalize_or(Vec3::Y),
             half_size: Vec2::new(width_degrees, height_degrees).map(f32::to_radians) * 0.5,
             color: color.into(),
+            softness: 0.0,
+            blending: SoftBoxBlending::Additive,
         }
+    }
+
+    /// Sets the extra angular edge feathering in radians.
+    pub fn softness(mut self, radians: f32) -> Self {
+        self.softness = radians.max(0.0);
+        self
+    }
+
+    /// Sets the extra angular edge feathering in degrees.
+    pub fn softness_degrees(mut self, degrees: f32) -> Self {
+        self.softness = degrees.to_radians().max(0.0);
+        self
+    }
+
+    /// Sets how the box combines with the studio backdrop.
+    pub fn blending(mut self, blending: SoftBoxBlending) -> Self {
+        self.blending = blending;
+        self
+    }
+
+    /// Replaces the backdrop behind the box instead of adding to it.
+    pub fn replace(mut self) -> Self {
+        self.blending = SoftBoxBlending::Replace;
+        self
     }
 
     /// The unit axes of the box: across its width and across its height.
@@ -264,14 +314,20 @@ impl Studio {
     /// A hash of the fields that change the bake. Rotation and intensity do not change it.
     fn bake_key(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
-        let mut add = |values: &[f32]| values.iter().for_each(|v| v.to_bits().hash(&mut hasher));
+        let add = |hasher: &mut DefaultHasher, values: &[f32]| {
+            for v in values {
+                v.to_bits().hash(hasher);
+            }
+        };
         for color in [self.sky, self.horizon, self.ground] {
-            add(&color.0.to_array());
+            add(&mut hasher, &color.0.to_array());
         }
         for b in &self.softboxes {
-            add(&b.direction.to_array());
-            add(&b.half_size.to_array());
-            add(&b.color.0.to_array());
+            add(&mut hasher, &b.direction.to_array());
+            add(&mut hasher, &b.half_size.to_array());
+            add(&mut hasher, &b.color.0.to_array());
+            b.softness.to_bits().hash(&mut hasher);
+            (b.blending as u8).hash(&mut hasher);
         }
         hasher.finish()
     }
@@ -311,11 +367,12 @@ impl Studio {
     fn radiance(&self, dir: Vec3, roughness: f32) -> Vec3 {
         let dir = rotate_y(dir, -self.rotation);
         let blur = roughness * roughness * 1.4;
-        let soft = blur + 0.015;
+        let base_soft = blur + 0.015;
         let mut color = gradient(dir.y, self.sky, self.horizon, self.ground, blur);
         for b in &self.softboxes {
             let d = dir.dot(b.direction);
             let half = b.half_size;
+            let soft = base_soft + b.softness.max(0.0);
             if d <= -0.2 || outside_box(d, half.x + soft, half.y + soft) {
                 continue;
             }
@@ -328,10 +385,26 @@ impl Studio {
                 // The soft edge spreads the light over a larger area. This keeps the total
                 // energy of the box.
                 let energy = (half.x * half.y) / ((half.x + soft * 0.75) * (half.y + soft * 0.75));
-                color += b.color.0 * mask * energy;
+                match b.blending {
+                    SoftBoxBlending::Additive => color += b.color.0 * mask * energy,
+                    SoftBoxBlending::Replace => {
+                        color = color.lerp(b.color.0, (mask * energy).clamp(0.0, 1.0));
+                    }
+                }
             }
         }
-        color * self.intensity
+        color.max(Vec3::ZERO) * self.intensity
+    }
+
+    /// Net linear color contribution of `b` to diffuse irradiance, accounting for the
+    /// occluded backdrop when `b` uses [`SoftBoxBlending::Replace`].
+    pub(crate) fn irradiance_color(&self, b: &SoftBox) -> Vec3 {
+        match b.blending {
+            SoftBoxBlending::Additive => b.color.0,
+            SoftBoxBlending::Replace => {
+                b.color.0 - gradient(b.direction.y, self.sky, self.horizon, self.ground, 0.0)
+            }
+        }
     }
 
     /// The diffuse light on a surface that faces `normal`, see [`Environment::irradiance`].
@@ -340,9 +413,10 @@ impl Studio {
         let mut color = gradient(normal.y, self.sky, self.horizon, self.ground, 1.0);
         for b in &self.softboxes {
             let solid_angle = 4.0 * b.half_size.x.sin() * b.half_size.y.sin();
-            color += b.color.0 * (solid_angle * normal.dot(b.direction).max(0.0) / PI);
+            color +=
+                self.irradiance_color(b) * (solid_angle * normal.dot(b.direction).max(0.0) / PI);
         }
-        color * self.intensity
+        color.max(Vec3::ZERO) * self.intensity
     }
 }
 

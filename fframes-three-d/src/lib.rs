@@ -113,7 +113,7 @@ mod texture;
 pub use animation::{AnimationClip, Channel, Interpolation, Keyframes};
 pub use camera::{Camera, Focus};
 pub use color::Rgb;
-pub use environment::{Environment, EnvironmentMap, SoftBox, Studio};
+pub use environment::{Environment, EnvironmentMap, SoftBox, SoftBoxBlending, Studio};
 pub use geometry::{
     Geometry, Glyph, GlyphShapes, MorphTarget, Shape, SkinWeights, StlError, TextError,
 };

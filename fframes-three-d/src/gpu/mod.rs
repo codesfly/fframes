@@ -1915,7 +1915,7 @@ impl Gpu {
                     let solid_angle = 4.0 * b.half_size.x.sin() * b.half_size.y.sin();
                     *uniform = GpuSoftBox {
                         direction: b.direction.extend(solid_angle).to_array(),
-                        color: b.color.0.extend(0.0).to_array(),
+                        color: studio.irradiance_color(b).extend(0.0).to_array(),
                     };
                 }
                 Some(self.env_map(&studio.baked()))
