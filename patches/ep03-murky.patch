@@ -1,0 +1,124 @@
+diff --git a/tools/fframes_render/prep_plates.py b/tools/fframes_render/prep_plates.py
+index e3cf2a0..b3f01bc 100644
+--- a/tools/fframes_render/prep_plates.py
++++ b/tools/fframes_render/prep_plates.py
+@@ -83,23 +83,33 @@ def main():
+                     page.screenshot(path=str(ref_dir / f"web_{fi:04d}.png"), type="png")
+                 print(f"Saved {len(ref_list)} Three.js ref frames", flush=True)
+
+-            # 1. Static day & night backdrops (no canvas, svg, murky, top-bar, hero-text, caption, cta-box)
++            # Sample the plateau from the scene so the hold uses Chromium's exact RGB bytes.
++            peak_haze = page.evaluate("""t => {
++                window.__seek(t);
++                const opacity = Number(document.querySelector('#murky').style.opacity);
++                window.__seek(0);
++                return opacity;
++            }""", pr["beats"]["s07_rattle_shake"])
++            assert 0 < peak_haze <= 1
++
++            # 1. Capture the haze below the vignette, grain and rail, exactly as in the stage.
+             page.evaluate("""() => {
+-                for (const s of ['#three-canvas','#svg-layer','#murky','#top-bar','#hero-text','#caption','#cta-box']) {
++                for (const s of ['#three-canvas','#svg-layer','#top-bar','#hero-text','#caption','#cta-box']) {
+                     document.querySelector(s).style.display = 'none';
+                 }
+             }""")
+-            for tag, night in [("bg_day", 0.0), ("bg_night", 1.0)]:
+-                page.evaluate("""(d) => {
++            for tag, night, haze in [("bg_day", 0, 0), ("bg_murky", 0, peak_haze), ("bg_night", 1, 0)]:
++                page.evaluate("""([d, haze]) => {
++                    document.querySelector('#murky').style.opacity = haze;
+                     document.querySelector('#dark').style.opacity = d;
+                     document.querySelector('#grain').style.opacity = 0.042 - 0.012 * d;
+                     document.querySelector('#vignette').style.opacity = 1 - 0.8 * d;
+                     document.querySelector('#left-rail').style.opacity = 0.72 - 0.22 * d;
+-                }""", night)
++                }""", [night, haze])
+                 im = Image.open(io.BytesIO(page.screenshot(type="png"))).convert("RGB")
+                 assert im.size == (W, H)
+                 (out / f"{tag}.rgb").write_bytes(im.tobytes())
+-            print(f"Saved bg_day.rgb & bg_night.rgb ({W}x{H})", flush=True)
++            print(f"Saved bg_day.rgb, bg_murky.rgb & bg_night.rgb ({W}x{H})", flush=True)
+
+             # 2. Switch stage to transparent for tight-cropped RGBA sprite extraction
+             page.evaluate("""() => {
+@@ -249,6 +259,7 @@ def main():
+                 "width": W,
+                 "height": H,
+                 "scale": scale,
++                "peak_haze": peak_haze,
+                 "seal_rect": cta_info["seal"],
+                 "sprites": sprites,
+             }
+diff --git a/tools/fframes_render/src/main.rs b/tools/fframes_render/src/main.rs
+index 0c251bc..dcc6b2f 100644
+--- a/tools/fframes_render/src/main.rs
++++ b/tools/fframes_render/src/main.rs
+@@ -534,8 +534,12 @@ fn main() {
+         seal_rect_arr[3].as_f64().unwrap() as f32,
+     ];
+     let bg_day = fs::read(work_dir.join("bg_day.rgb")).unwrap();
++    let bg_murky = fs::read(work_dir.join("bg_murky.rgb"))
++        .expect("Regenerate the backdrops with prep_plates.py");
++    let peak_haze = sp_meta["peak_haze"].as_f64().unwrap() as f32;
+     let bg_night = fs::read(work_dir.join("bg_night.rgb")).unwrap();
+     assert_eq!(bg_day.len(), w * h * 3);
++    assert_eq!(bg_murky.len(), w * h * 3);
+     assert_eq!(bg_night.len(), w * h * 3);
+
+     let mut sprites: HashMap<String, Sprite> = HashMap::new();
+@@ -797,7 +801,8 @@ fn main() {
+
+         let tc0 = Instant::now();
+         let canvas_op = 1.0 - d * 0.04;
+-        let murky_op = cl(murky) * (1.0 - d);
++        // The haze opacity fades with night, then the dark layer covers it a second time.
++        let haze_weight = cl(murky / peak_haze) * (1.0 - d) * (1.0 - d);
+         let floor_px = floor * scale;
+         let disc_y0 = ((floor - 20.0).max(0.0) * scale) as usize;
+         let disc_y1 = (((floor + 34.0).min(1280.0)) * scale).ceil() as usize;
+@@ -809,7 +814,6 @@ fn main() {
+         let wl_lx0 = (48.0 * scale) as usize;
+         let wl_lx1 = (672.0 * scale) as usize;
+         let wl_half = 0.9 * scale;
+-        let wf = w as f32;
+         let hf = h as f32;
+
+         // Parallel row-wise composite: backdrop + murky + contact disc + 3D premul RGBA + waterLine
+@@ -820,8 +824,6 @@ fn main() {
+             let do_disc = shadow_keep > 0.004 && y >= disc_y0 && y < disc_y1;
+             let dy_disc = if do_disc { (y as f32 + 0.5 - floor_px - 7.0 * scale) / (26.5 * scale) } else { 0.0 };
+             let dy_disc2 = dy_disc * dy_disc;
+-            let ny_murky = if murky_op > 0.004 { (y as f32 + 0.5 - 0.5 * hf) / (0.72 * hf) } else { 0.0 };
+-            let ny_m2 = ny_murky * ny_murky;
+             let yf = y as f32 + 0.5;
+             let in_wl_rect = wl_eff > 0.004 && yf >= wl_px && yf <= wl_px + wl_h;
+             let wl_rect_a = if in_wl_rect {
+@@ -864,23 +866,10 @@ fn main() {
+                         bg_day[i3 + 2] as f32 * inv + bg_night[i3 + 2] as f32 * d,
+                     )
+                 };
+-                if murky_op > 0.004 {
+-                    let nx = (x as f32 + 0.5 - 0.52 * wf) / (0.92 * wf);
+-                    let rad = (nx * nx + ny_m2).sqrt();
+-                    let (mr, mg, mb, ma) = if rad < 0.72 {
+-                        let k = rad / 0.72;
+-                        (196.0 - 42.0 * k, 178.0 - 42.0 * k, 144.0 - 40.0 * k, 0.22 + 0.22 * k)
+-                    } else if rad < 1.0 {
+-                        let k = (rad - 0.72) / 0.28;
+-                        (154.0 - 38.0 * k, 136.0 - 36.0 * k, 104.0 - 30.0 * k, 0.44 + 0.08 * k)
+-                    } else {
+-                        (116.0, 100.0, 74.0, 0.52)
+-                    };
+-                    let a = ma * murky_op;
+-                    let inv = 1.0 - a;
+-                    r = mr * a + r * inv;
+-                    g = mg * a + g * inv;
+-                    b = mb * a + b * inv;
++                if haze_weight > 0.0 {
++                    r = (r + (bg_murky[i3] as f32 - bg_day[i3] as f32) * haze_weight).round();
++                    g = (g + (bg_murky[i3 + 1] as f32 - bg_day[i3 + 1] as f32) * haze_weight).round();
++                    b = (b + (bg_murky[i3 + 2] as f32 - bg_day[i3 + 2] as f32) * haze_weight).round();
+                 }
+                 if do_disc && x >= x_disc0 && x < x_disc1 {
+                     let dx = (x as f32 + 0.5 - cx_disc) * inv_rx_disc;
